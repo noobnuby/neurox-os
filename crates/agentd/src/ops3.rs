@@ -23,6 +23,29 @@ const AGENT_WAIT: Duration = Duration::from_secs(30 * 60);
 /// Secret used for pushes and pull requests.
 pub const GITHUB_TOKEN: &str = "GITHUB_TOKEN";
 
+/// Closes a pending request whose requester stopped waiting.
+struct PendingGuard {
+    daemon: Arc<Daemon>,
+    id: i64,
+    worktree: Option<WtName>,
+    armed: bool,
+}
+
+impl Drop for PendingGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let note = Some("the requester stopped waiting".to_owned());
+        if let Err(e) = self.daemon.approvals.decide(self.id, false, note) {
+            tracing::debug!(id = self.id, error = %e.message, "closing abandoned request");
+        }
+        if let Some(name) = &self.worktree {
+            self.daemon.set_waiting(name, false);
+        }
+    }
+}
+
 fn denied(a: &Approval) -> RpcError {
     let note = a.note.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
     RpcError::new(
@@ -50,6 +73,14 @@ impl Daemon {
             }
             Decision::Ask => {
                 let a = self.approvals.request(req)?;
+                // If the waiting future is dropped (the proxy's client hung
+                // up), close the request and leave `waiting_approval`.
+                let mut guard = PendingGuard {
+                    daemon: Arc::clone(self),
+                    id: a.id,
+                    worktree: a.worktree.clone(),
+                    armed: true,
+                };
                 if let Some(name) = &a.worktree {
                     self.set_waiting(name, true);
                     let _ = self.db().map(|mut db| {
@@ -63,6 +94,7 @@ impl Daemon {
                 }
                 tracing::info!(id = a.id, kind = %a.kind, summary = %a.summary, "approval requested");
                 let done = self.approvals.wait(a.id, timeout).await;
+                guard.armed = false;
                 if let Some(name) = &a.worktree {
                     self.set_waiting(name, false);
                 }

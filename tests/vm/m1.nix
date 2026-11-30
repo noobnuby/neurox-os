@@ -21,6 +21,8 @@ pkgs.testers.runNixOSTest {
     neurox.sshKeys = [ keys.snakeOilPublicKey ];
     neurox.agents.claude.enable = false;
     services.agentd.network.allow = [ "web" ];
+    # M1 semantics: a fixed allow list, everything else refused (no ask flow).
+    services.agentd.network.default = "deny";
     services.agentd.resources.memory = "512M";
     environment.systemPackages = [ pkgs.python3 pkgs.curl pkgs.sqlite ];
     virtualisation.memorySize = 2048;
