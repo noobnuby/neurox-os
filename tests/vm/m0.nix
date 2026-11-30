@@ -1,0 +1,70 @@
+# M0 acceptance (docs/spec.md §15): the image boots with a btrfs root, SSH
+# works, agentd is running and `neurox --version` works.
+{ pkgs, self }:
+
+let
+  keys = import "${pkgs.path}/nixos/tests/ssh-keys.nix" pkgs;
+  privateKey = keys.snakeOilPrivateKey; # already a store file
+  version = self.packages.${pkgs.stdenv.hostPlatform.system}.default.version;
+in
+pkgs.testers.runNixOSTest {
+  name = "neurox-m0";
+
+  nodes.server = { ... }: {
+    imports = [
+      self.nixosModules.default
+      ../../nixos/modules/vm-btrfs.nix
+    ];
+    neurox.sshKeys = [ keys.snakeOilPublicKey ];
+  };
+
+  nodes.client = { pkgs, ... }: {
+    environment.systemPackages = [ pkgs.openssh ];
+  };
+
+  testScript = ''
+    import json
+
+    VERSION = "${version}"
+
+    def version_report(machine, user):
+        return json.loads(machine.succeed(f"runuser -u {user} -- neurox --version --json"))
+
+    start_all()
+
+    with subtest("boots with a btrfs root"):
+        server.wait_for_unit("multi-user.target")
+        server.succeed("test \"$(findmnt -n -o FSTYPE /)\" = btrfs")
+
+    with subtest("agentd is running and its socket is restricted"):
+        server.wait_for_unit("agentd.service")
+        server.wait_for_file("/run/agentd/agentd.sock")
+        server.succeed("test \"$(stat -c '%a %U %G' /run/agentd/agentd.sock)\" = '660 root neurox'")
+
+    with subtest("neurox --version reaches agentd"):
+        out = version_report(server, "neurox")
+        assert out["neurox"]["version"] == VERSION, out
+        assert out["agentd"] == {"version": VERSION, "api_version": 1}, out
+        server.succeed(f"runuser -u neurox -- neurox --version | grep -qx 'agentd {VERSION} (api 1)'")
+
+    with subtest("users outside the neurox group cannot reach agentd"):
+        out = version_report(server, "nobody")
+        assert out["agentd"] is None, out
+
+    with subtest("agentd restarts cleanly"):
+        server.systemctl("restart agentd.service")
+        server.wait_for_unit("agentd.service")
+        server.wait_for_file("/run/agentd/agentd.sock")
+        assert version_report(server, "neurox")["agentd"] is not None
+
+    with subtest("SSH login works"):
+        server.wait_for_unit("sshd.service")
+        client.succeed("install -Dm600 ${privateKey} ~/.ssh/id_snakeoil")
+        out = json.loads(client.wait_until_succeeds(
+            "ssh -i ~/.ssh/id_snakeoil -o StrictHostKeyChecking=no "
+            "-o UserKnownHostsFile=/dev/null neurox@server neurox --version --json",
+            timeout=60,
+        ))
+        assert out["agentd"]["version"] == VERSION, out
+  '';
+}
