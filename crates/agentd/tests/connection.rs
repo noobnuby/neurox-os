@@ -1,10 +1,34 @@
 //! End-to-end tests of the connection loop over an in-memory stream.
 
+use std::sync::Arc;
+
+use agentd::daemon::Daemon;
 use neurox_core::rpc::{self, Id, Request, Response, RpcError, MAX_FRAME_BYTES};
 use serde_json::Value;
 use tokio::io::{AsyncWriteExt, BufReader};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn daemon(dir: &std::path::Path) -> Result<Arc<Daemon>, Box<dyn std::error::Error>> {
+    let cfg = agentd::config::Config {
+        state_dir: dir.join("state"),
+        run_dir: dir.join("run"),
+        proxy_dir: dir.join("proxy"),
+        ..Default::default()
+    };
+    let human = agentd::util::HumanUser {
+        name: "test".into(),
+        uid: rustix::process::getuid().as_raw(),
+        gid: rustix::process::getgid().as_raw(),
+        home: dir.to_path_buf(),
+    };
+    Ok(Arc::new(Daemon::new(
+        cfg,
+        agentd::db::Db::open_in_memory()?,
+        human,
+        "/bin/false".into(),
+    )))
+}
 
 async fn read_response<R>(reader: &mut R) -> Result<Response, Box<dyn std::error::Error>>
 where
@@ -17,8 +41,12 @@ where
 
 #[tokio::test]
 async fn serves_multiple_requests_on_one_connection() -> TestResult {
+    let dir = tempfile::tempdir()?;
     let (client, server) = tokio::io::duplex(4096);
-    let task = tokio::spawn(agentd::server::serve_connection(server));
+    let task = tokio::spawn(agentd::server::serve_connection(
+        server,
+        daemon(dir.path())?,
+    ));
     let (reader, mut writer) = tokio::io::split(client);
     let mut reader = BufReader::new(reader);
 
@@ -37,8 +65,12 @@ async fn serves_multiple_requests_on_one_connection() -> TestResult {
 
 #[tokio::test]
 async fn oversized_frame_gets_error_and_closes() -> TestResult {
+    let dir = tempfile::tempdir()?;
     let (client, server) = tokio::io::duplex(64 * 1024);
-    let task = tokio::spawn(agentd::server::serve_connection(server));
+    let task = tokio::spawn(agentd::server::serve_connection(
+        server,
+        daemon(dir.path())?,
+    ));
     let (reader, mut writer) = tokio::io::split(client);
     let mut reader = BufReader::new(reader);
 

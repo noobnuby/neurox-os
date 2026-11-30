@@ -1,0 +1,449 @@
+//! Network proxy: the only way out of a worktree (docs/spec.md §11, ADR 0004).
+//!
+//! Each worktree gets its own Unix socket, so the proxy knows which worktree
+//! a connection belongs to. Requests are `CONNECT host:port` (TLS is not
+//! decrypted) or absolute-form plain HTTP. The decision uses the host name;
+//! the proxy resolves it itself, so DNS never leaves the sandbox.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpStream, UnixListener};
+
+/// Largest request head we read before deciding.
+const MAX_HEAD: usize = 16 * 1024;
+
+/// Allow-list decision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decision {
+    Allow(String),
+    Deny(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Policy {
+    exact: Vec<String>,
+    suffixes: Vec<String>,
+}
+
+impl Policy {
+    /// Entries are exact host names or `*.suffix` (subdomains only).
+    pub fn new(entries: &[String]) -> Self {
+        let mut exact = Vec::new();
+        let mut suffixes = Vec::new();
+        for entry in entries {
+            let entry = normalize_host(entry);
+            match entry.strip_prefix("*.") {
+                Some(suffix) => suffixes.push(format!(".{suffix}")),
+                None => exact.push(entry),
+            }
+        }
+        Self { exact, suffixes }
+    }
+
+    pub fn check(&self, host: &str) -> Decision {
+        let host = normalize_host(host);
+        if host.is_empty() {
+            return Decision::Deny("empty host".to_owned());
+        }
+        if self.exact.contains(&host) {
+            return Decision::Allow(format!("{host} is in the allow list"));
+        }
+        if let Some(s) = self.suffixes.iter().find(|s| host.ends_with(s.as_str())) {
+            return Decision::Allow(format!("{host} matches *{s}"));
+        }
+        Decision::Deny(format!("{host} is not in the network allow list"))
+    }
+}
+
+fn normalize_host(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+/// Destinations never reachable through the proxy, even for allowed names:
+/// the host itself and link-local (cloud metadata) addresses.
+pub fn is_forbidden_addr(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_forbidden_addr(IpAddr::V4(v4));
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// The parsed first line of a proxy request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub connect: bool,
+    pub host: String,
+    pub port: u16,
+}
+
+/// Parses `CONNECT host:port HTTP/1.1` or `GET http://host[:port]/… HTTP/1.1`.
+pub fn parse_request_line(line: &str) -> Result<Target, String> {
+    let mut parts = line.split_ascii_whitespace();
+    let (Some(method), Some(target), Some(version)) = (parts.next(), parts.next(), parts.next())
+    else {
+        return Err("malformed request line".to_owned());
+    };
+    if !version.starts_with("HTTP/1.") {
+        return Err(format!("unsupported protocol {version}"));
+    }
+    if method.eq_ignore_ascii_case("CONNECT") {
+        let (host, port) = split_host_port(target, None)?;
+        return Ok(Target {
+            connect: true,
+            host,
+            port,
+        });
+    }
+    let rest = target
+        .strip_prefix("http://")
+        .ok_or_else(|| "only http:// URLs and CONNECT are supported".to_owned())?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    let (host, port) = split_host_port(authority, Some(80))?;
+    Ok(Target {
+        connect: false,
+        host,
+        port,
+    })
+}
+
+fn split_host_port(authority: &str, default_port: Option<u16>) -> Result<(String, u16), String> {
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        let (host, after) = rest.split_once(']').ok_or("unterminated IPv6 address")?;
+        (host, after.strip_prefix(':'))
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        }
+    };
+    let port = match (port, default_port) {
+        (Some(p), _) => p.parse().map_err(|_| format!("invalid port {p:?}"))?,
+        (None, Some(d)) => d,
+        (None, None) => return Err("CONNECT needs host:port".to_owned()),
+    };
+    if host.is_empty() {
+        return Err("empty host".to_owned());
+    }
+    Ok((normalize_host(host), port))
+}
+
+/// Receives a record for every request.
+pub type NetLogger = Arc<dyn Fn(crate::db::NetRecord) + Send + Sync>;
+
+/// Serves one worktree's proxy socket until the task is aborted.
+pub async fn serve(listener: UnixListener, worktree: String, policy: Arc<Policy>, log: NetLogger) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => {
+                let worktree = worktree.clone();
+                let policy = policy.clone();
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let record = handle(stream, &worktree, &policy).await;
+                    log(record);
+                });
+            }
+            Err(e) => {
+                tracing::warn!(%worktree, error = %e, "proxy accept failed");
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+/// Handles one client connection and returns what to record.
+pub async fn handle<S>(mut client: S, worktree: &str, policy: &Policy) -> crate::db::NetRecord
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut record = crate::db::NetRecord {
+        worktree: worktree.to_owned(),
+        ts: crate::util::now(),
+        host: String::new(),
+        port: 0,
+        allowed: false,
+        reason: String::new(),
+        bytes_up: 0,
+        bytes_down: 0,
+    };
+    let head = match read_head(&mut client).await {
+        Ok(head) => head,
+        Err(reason) => {
+            record.reason = reason;
+            let _ = respond(&mut client, 400, "Bad Request", &record.reason).await;
+            return record;
+        }
+    };
+    let first_line = String::from_utf8_lossy(&head)
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let target = match parse_request_line(&first_line) {
+        Ok(target) => target,
+        Err(reason) => {
+            record.reason = reason;
+            let _ = respond(&mut client, 400, "Bad Request", &record.reason).await;
+            return record;
+        }
+    };
+    record.host = target.host.clone();
+    record.port = target.port;
+    match policy.check(&target.host) {
+        Decision::Deny(reason) => {
+            record.reason = reason;
+            let _ = respond(&mut client, 403, "Forbidden", &record.reason).await;
+            return record;
+        }
+        Decision::Allow(reason) => record.reason = reason,
+    }
+    let mut upstream = match connect_upstream(&target.host, target.port).await {
+        Ok(stream) => stream,
+        Err(reason) => {
+            record.reason = reason;
+            let _ = respond(&mut client, 502, "Bad Gateway", &record.reason).await;
+            return record;
+        }
+    };
+    record.allowed = true;
+    let setup = if target.connect {
+        client
+            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            .await
+    } else {
+        // Plain HTTP: forward the request head; the server answers directly.
+        upstream.write_all(&head).await
+    };
+    if let Err(e) = setup {
+        record.reason = format!("{}; {e}", record.reason);
+        return record;
+    }
+    match tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
+        Ok((up, down)) => {
+            record.bytes_up = up + if target.connect { 0 } else { head.len() as u64 };
+            record.bytes_down = down;
+        }
+        Err(e) => tracing::debug!(error = %e, "proxied connection ended with error"),
+    }
+    record
+}
+
+/// Reads up to the end of the request head (`\r\n\r\n`).
+async fn read_head<S: AsyncRead + Unpin>(client: &mut S) -> Result<Vec<u8>, String> {
+    let mut head = Vec::with_capacity(1024);
+    let mut byte = [0u8; 1];
+    // Byte-wise so nothing after the head is consumed; heads are small.
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() >= MAX_HEAD {
+            return Err("request head too large".to_owned());
+        }
+        match client.read(&mut byte).await {
+            Ok(0) => return Err("connection closed before request".to_owned()),
+            Ok(_) => head.push(byte[0]),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(head)
+}
+
+async fn connect_upstream(host: &str, port: u16) -> Result<TcpStream, String> {
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|e| format!("cannot resolve {host}: {e}"))?
+        .collect();
+    let allowed: Vec<SocketAddr> = addrs
+        .iter()
+        .copied()
+        .filter(|a| !is_forbidden_addr(a.ip()))
+        .collect();
+    if allowed.is_empty() {
+        return Err(if addrs.is_empty() {
+            format!("{host} has no addresses")
+        } else {
+            format!("{host} resolves only to forbidden addresses (loopback/link-local)")
+        });
+    }
+    let mut last = String::new();
+    for addr in allowed {
+        match TcpStream::connect(addr).await {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last = format!("connecting to {addr}: {e}"),
+        }
+    }
+    Err(last)
+}
+
+async fn respond<S: AsyncWrite + Unpin>(
+    client: &mut S,
+    code: u16,
+    text: &str,
+    reason: &str,
+) -> std::io::Result<()> {
+    let body = format!("neurox: {reason}\n");
+    let response = format!(
+        "HTTP/1.1 {code} {text}\r\nContent-Type: text/plain\r\nX-Neurox-Reason: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        reason.replace(['\r', '\n'], " "),
+        body.len()
+    );
+    client.write_all(response.as_bytes()).await?;
+    client.shutdown().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    fn policy() -> Policy {
+        Policy::new(&[
+            "GitHub.com".to_owned(),
+            "*.githubusercontent.com".to_owned(),
+            "web".to_owned(),
+        ])
+    }
+
+    #[test]
+    fn exact_and_wildcard_matching() {
+        let p = policy();
+        assert!(matches!(p.check("github.com"), Decision::Allow(_)));
+        assert!(matches!(p.check("GITHUB.COM."), Decision::Allow(_)));
+        assert!(matches!(
+            p.check("raw.githubusercontent.com"),
+            Decision::Allow(_)
+        ));
+        assert!(matches!(
+            p.check("githubusercontent.com"),
+            Decision::Deny(_)
+        ));
+        assert!(matches!(p.check("evilgithub.com"), Decision::Deny(_)));
+        assert!(matches!(p.check("github.com.evil.net"), Decision::Deny(_)));
+        assert!(matches!(p.check("api.github.com"), Decision::Deny(_)));
+        assert!(matches!(p.check(""), Decision::Deny(_)));
+    }
+
+    #[test]
+    fn parses_request_lines() {
+        assert_eq!(
+            parse_request_line("CONNECT github.com:443 HTTP/1.1"),
+            Ok(Target {
+                connect: true,
+                host: "github.com".into(),
+                port: 443
+            })
+        );
+        assert_eq!(
+            parse_request_line("GET http://web/index.html HTTP/1.1"),
+            Ok(Target {
+                connect: false,
+                host: "web".into(),
+                port: 80
+            })
+        );
+        assert_eq!(
+            parse_request_line("GET http://user@Web:8080?x HTTP/1.0"),
+            Ok(Target {
+                connect: false,
+                host: "web".into(),
+                port: 8080
+            })
+        );
+        assert_eq!(
+            parse_request_line("CONNECT [::1]:443 HTTP/1.1"),
+            Ok(Target {
+                connect: true,
+                host: "::1".into(),
+                port: 443
+            })
+        );
+        assert!(parse_request_line("CONNECT github.com HTTP/1.1").is_err());
+        assert!(parse_request_line("GET /relative HTTP/1.1").is_err());
+        assert!(parse_request_line("GET https://x/ HTTP/1.1").is_err());
+        assert!(parse_request_line("CONNECT x:99999 HTTP/1.1").is_err());
+        assert!(parse_request_line("garbage").is_err());
+    }
+
+    #[test]
+    fn forbidden_addresses() {
+        assert!(is_forbidden_addr(IpAddr::V4(Ipv4Addr::LOCALHOST)));
+        assert!(is_forbidden_addr(IpAddr::V4(Ipv4Addr::new(
+            169, 254, 169, 254
+        ))));
+        assert!(is_forbidden_addr(IpAddr::V4(Ipv4Addr::UNSPECIFIED)));
+        assert!(is_forbidden_addr(IpAddr::V6(Ipv6Addr::LOCALHOST)));
+        assert!(is_forbidden_addr(IpAddr::V6(
+            Ipv4Addr::LOCALHOST.to_ipv6_mapped()
+        )));
+        assert!(is_forbidden_addr(
+            "fe80::1".parse().unwrap_or(IpAddr::V6(Ipv6Addr::LOCALHOST))
+        ));
+        assert!(!is_forbidden_addr(IpAddr::V4(Ipv4Addr::new(
+            192, 168, 1, 2
+        ))));
+        assert!(!is_forbidden_addr(IpAddr::V4(Ipv4Addr::new(
+            140, 82, 112, 3
+        ))));
+    }
+
+    async fn exchange(request: &[u8], policy: &Policy) -> (String, crate::db::NetRecord) {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let policy = policy.clone();
+        let task = tokio::spawn(async move { handle(server, "wt", &policy).await });
+        let _ = client.write_all(request).await;
+        let mut response = String::new();
+        let _ = client.read_to_string(&mut response).await;
+        let record = match task.await {
+            Ok(record) => record,
+            Err(e) => panic!("proxy task panicked: {e}"),
+        };
+        (response, record)
+    }
+
+    #[tokio::test]
+    async fn denied_hosts_get_403_and_are_recorded() {
+        let (response, record) = exchange(
+            b"CONNECT blocked.example:443 HTTP/1.1\r\nHost: x\r\n\r\n",
+            &policy(),
+        )
+        .await;
+        assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+        assert!(!record.allowed);
+        assert_eq!(record.host, "blocked.example");
+        assert_eq!(record.port, 443);
+        assert_eq!(record.worktree, "wt");
+    }
+
+    #[tokio::test]
+    async fn allowed_loopback_names_are_refused() {
+        let p = Policy::new(&["localhost".to_owned()]);
+        let (response, record) = exchange(b"CONNECT localhost:22 HTTP/1.1\r\n\r\n", &p).await;
+        assert!(response.starts_with("HTTP/1.1 502"), "{response}");
+        assert!(!record.allowed);
+    }
+
+    #[tokio::test]
+    async fn malformed_requests_get_400() {
+        let (response, _) = exchange(b"HELLO\r\n\r\n", &policy()).await;
+        assert!(response.starts_with("HTTP/1.1 400"), "{response}");
+    }
+}

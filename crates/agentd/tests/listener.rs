@@ -1,5 +1,4 @@
-//! Unix socket listener tests (Linux/Unix only).
-#![cfg(unix)]
+//! Unix socket listener tests.
 
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
@@ -8,6 +7,28 @@ use agentd::listener::{self, ListenerError, SOCKET_MODE};
 use tokio::sync::oneshot;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
+fn daemon(
+    dir: &std::path::Path,
+) -> Result<std::sync::Arc<agentd::daemon::Daemon>, Box<dyn std::error::Error>> {
+    let cfg = agentd::config::Config {
+        state_dir: dir.join("state"),
+        run_dir: dir.join("run"),
+        proxy_dir: dir.join("proxy"),
+        ..Default::default()
+    };
+    let human = agentd::util::HumanUser {
+        name: "test".into(),
+        uid: rustix::process::getuid().as_raw(),
+        gid: rustix::process::getgid().as_raw(),
+        home: dir.to_path_buf(),
+    };
+    Ok(std::sync::Arc::new(agentd::daemon::Daemon::new(
+        cfg,
+        agentd::db::Db::open_in_memory()?,
+        human,
+        "/bin/false".into(),
+    )))
+}
 
 #[tokio::test]
 async fn binds_with_restricted_mode_and_cleans_up() -> TestResult {
@@ -16,8 +37,9 @@ async fn binds_with_restricted_mode_and_cleans_up() -> TestResult {
     let (stop, stopped) = oneshot::channel::<()>();
     let server = tokio::spawn({
         let path = path.clone();
+        let daemon = daemon(dir.path())?;
         async move {
-            listener::run(&path, async {
+            listener::run(&path, daemon, async {
                 let _ = stopped.await;
             })
             .await

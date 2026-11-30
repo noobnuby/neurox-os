@@ -1,44 +1,137 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
 
-use clap::Parser;
+use anyhow::Context;
+use clap::{Parser, Subcommand};
 use neurox_core::paths::{DEFAULT_SOCKET_PATH, SOCKET_ENV};
 
 /// Neurox OS daemon.
 #[derive(Debug, Parser)]
 #[command(name = "agentd", version, about)]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Cmd>,
+
     /// Path of the API socket.
     #[arg(long, env = SOCKET_ENV, default_value = DEFAULT_SOCKET_PATH)]
     socket: PathBuf,
+
+    /// Configuration file.
+    #[arg(long, default_value = agentd::config::DEFAULT_CONFIG_PATH)]
+    config: PathBuf,
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+#[derive(Debug, Subcommand)]
+enum Cmd {
+    /// Serve the API (default).
+    Serve,
+    /// Internal: per-worktree PTY supervisor.
+    #[command(hide = true)]
+    Shim {
+        #[arg(long)]
+        spec: PathBuf,
+    },
+    /// Internal: first process inside the sandbox.
+    #[command(hide = true)]
+    SandboxInit {
+        #[arg(long)]
+        proxy_socket: PathBuf,
+        #[arg(long)]
+        listen: SocketAddr,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+    /// Internal: applies Landlock and seccomp, then execs the agent.
+    #[command(hide = true)]
+    SandboxExec {
+        #[arg(long)]
+        rw: Vec<PathBuf>,
+        #[arg(long)]
+        ro: Vec<PathBuf>,
+        #[arg(last = true, required = true)]
+        argv: Vec<String>,
+    },
+}
+
+fn init_tracing() {
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
         )
         .init();
-    let args = Args::parse();
-    run(args).await
 }
 
-#[cfg(unix)]
-async fn run(args: Args) -> anyhow::Result<()> {
-    agentd::listener::run(&args.socket, shutdown_signal()).await?;
+fn runtime() -> anyhow::Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?)
+}
+
+fn main() -> ExitCode {
+    let args = Args::parse();
+    match args.command {
+        // Must stay single-threaded: Landlock and seccomp apply per thread.
+        Some(Cmd::SandboxExec { rw, ro, argv }) => {
+            let err = agentd::confine::sandbox_exec(&rw, &ro, &argv);
+            eprintln!("agentd sandbox-exec: {err:#}");
+            ExitCode::from(126)
+        }
+        Some(Cmd::SandboxInit {
+            proxy_socket,
+            listen,
+            argv,
+        }) => {
+            let result = runtime().and_then(|rt| {
+                rt.block_on(agentd::confine::sandbox_init(proxy_socket, listen, argv))
+            });
+            match result {
+                Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+                Err(e) => {
+                    eprintln!("agentd sandbox-init: {e:#}");
+                    ExitCode::from(126)
+                }
+            }
+        }
+        Some(Cmd::Shim { spec }) => {
+            init_tracing();
+            report(runtime().and_then(|rt| rt.block_on(agentd::shim::run(&spec))))
+        }
+        Some(Cmd::Serve) | None => {
+            init_tracing();
+            report(runtime().and_then(|rt| rt.block_on(serve(args.socket, args.config))))
+        }
+    }
+}
+
+fn report(result: anyhow::Result<()>) -> ExitCode {
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            tracing::error!("{e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn serve(socket: PathBuf, config: PathBuf) -> anyhow::Result<()> {
+    let cfg = agentd::config::Config::load(&config)?;
+    let human = agentd::util::HumanUser::lookup(&cfg.user)?;
+    let exe = std::env::current_exe().context("locating agentd executable")?;
+    std::fs::create_dir_all(&cfg.state_dir)?;
+    let db = agentd::db::Db::open(&cfg.db_path())?;
+    let daemon = Arc::new(agentd::daemon::Daemon::new(cfg, db, human, exe));
+    daemon.prepare_dirs().context("preparing directories")?;
+    if let Err(e) = daemon.recover().await {
+        tracing::error!(error = %e.message, "recovery incomplete");
+    }
+    agentd::listener::run(&socket, daemon, shutdown_signal()).await?;
     Ok(())
 }
 
-#[cfg(not(unix))]
-async fn run(args: Args) -> anyhow::Result<()> {
-    anyhow::bail!(
-        "agentd runs only on Linux (requested socket {})",
-        args.socket.display()
-    )
-}
-
-#[cfg(unix)]
 async fn shutdown_signal() {
     use tokio::signal::unix::{signal, SignalKind};
     let (mut term, mut int) = match (

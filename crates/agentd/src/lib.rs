@@ -1,8 +1,14 @@
-//! agentd: the Neurox OS daemon (docs/spec.md §6).
-//!
-//! M0 scope: serve the agentd API over a Unix socket. Worktree management,
-//! isolation and policy enforcement are added in later milestones.
+//! agentd: the Neurox OS daemon (docs/spec.md §6). Linux only.
 
-#[cfg(unix)]
+pub mod changes;
+pub mod config;
+pub mod confine;
+pub mod daemon;
+pub mod db;
 pub mod listener;
+pub mod proxy;
+pub mod sandbox;
+pub mod secrets;
 pub mod server;
+pub mod shim;
+pub mod util;

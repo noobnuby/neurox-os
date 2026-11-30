@@ -58,7 +58,11 @@ pub async fn bind(path: &Path) -> Result<UnixListener, ListenerError> {
 }
 
 /// Accepts connections until `shutdown` resolves, then removes the socket.
-pub async fn run(path: &Path, shutdown: impl Future<Output = ()>) -> Result<(), ListenerError> {
+pub async fn run(
+    path: &Path,
+    daemon: std::sync::Arc<crate::daemon::Daemon>,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), ListenerError> {
     let listener = bind(path).await?;
     tracing::info!(path = %path.display(), "agentd listening");
     tokio::pin!(shutdown);
@@ -66,8 +70,9 @@ pub async fn run(path: &Path, shutdown: impl Future<Output = ()>) -> Result<(), 
         tokio::select! {
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
+                    let daemon = daemon.clone();
                     tokio::spawn(async move {
-                        if let Err(e) = crate::server::serve_connection(stream).await {
+                        if let Err(e) = crate::server::serve_connection(stream, daemon).await {
                             tracing::warn!(error = %e, "connection error");
                         }
                     });

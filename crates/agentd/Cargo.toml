@@ -8,18 +8,25 @@ rust-version.workspace = true
 
 [dependencies]
 neurox-core.workspace = true
+neurox-adapters.workspace = true
 anyhow.workspace = true
 clap.workspace = true
+landlock.workspace = true
+libc.workspace = true
+nix.workspace = true
+rusqlite.workspace = true
+rustix.workspace = true
+seccompiler.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "process", "time", "fs"] }
+toml.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true

@@ -1,0 +1,258 @@
+//! Builds the sandbox command line (ADR 0004).
+//!
+//! `setsid -c` makes the PTY the controlling terminal, `bwrap` creates the
+//! namespaces and mounts, `agentd sandbox-init` runs the proxy forwarder and
+//! `agentd sandbox-exec` applies Landlock and seccomp before exec'ing the
+//! agent.
+
+use std::path::{Path, PathBuf};
+
+/// Where the worktree's proxy directory appears inside the sandbox.
+pub const SANDBOX_PROXY_DIR: &str = "/run/neurox/proxy";
+/// Proxy socket file name inside that directory.
+pub const PROXY_SOCKET_NAME: &str = "proxy.sock";
+/// Address the in-sandbox forwarder listens on.
+pub const PROXY_LISTEN: &str = "127.0.0.1:3128";
+
+/// System paths mounted read-only.
+pub const RO_SYSTEM: &[&str] = &["/nix", "/etc", "/run/current-system", "/bin", "/usr"];
+
+/// Paths of the repository's common git directory that must stay read-only,
+/// because writing them runs code outside the sandbox (hooks, config).
+pub const GIT_RO_ENTRIES: &[&str] = &["config", "hooks", "modules", "info"];
+
+#[derive(Debug, Clone)]
+pub struct SandboxPlan {
+    /// Worktree id (used as host name).
+    pub id: String,
+    /// The worktree's btrfs subvolume.
+    pub worktree_dir: PathBuf,
+    /// Working directory of the agent.
+    pub src_dir: PathBuf,
+    /// Common git directory of the main repository.
+    pub gitdir: PathBuf,
+    /// Host directory holding the worktree's proxy socket.
+    pub proxy_dir: PathBuf,
+    /// The agentd executable (in the Nix store, visible inside).
+    pub exe: PathBuf,
+    /// The agent's argv.
+    pub command: Vec<String>,
+}
+
+fn s(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+impl SandboxPlan {
+    /// Paths the agent may write (Landlock).
+    pub fn rw_paths(&self) -> Vec<PathBuf> {
+        vec![
+            self.worktree_dir.clone(),
+            self.gitdir.clone(),
+            PathBuf::from("/tmp"),
+            PathBuf::from("/dev"),
+        ]
+    }
+
+    /// Paths the agent may read and execute (Landlock).
+    pub fn ro_paths(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = RO_SYSTEM.iter().map(PathBuf::from).collect();
+        paths.push(PathBuf::from("/proc"));
+        paths
+    }
+
+    /// Full argv, starting with `setsid`.
+    pub fn argv(&self) -> Vec<String> {
+        let mut a: Vec<String> = [
+            "setsid",
+            "-c",
+            "bwrap",
+            "--unshare-user",
+            "--uid",
+            "0",
+            "--gid",
+            "0",
+            "--unshare-pid",
+            "--unshare-net",
+            "--unshare-uts",
+            "--unshare-ipc",
+            "--unshare-cgroup-try",
+            "--die-with-parent",
+            "--hostname",
+        ]
+        .iter()
+        .map(|x| (*x).to_owned())
+        .collect();
+        a.push(self.id.clone());
+        for p in RO_SYSTEM {
+            a.extend(["--ro-bind-try".to_owned(), (*p).to_owned(), (*p).to_owned()]);
+        }
+        a.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"].map(str::to_owned));
+        let wt = s(&self.worktree_dir);
+        a.extend(["--bind".to_owned(), wt.clone(), wt]);
+        let git = s(&self.gitdir);
+        a.extend(["--bind".to_owned(), git.clone(), git]);
+        for entry in GIT_RO_ENTRIES {
+            let p = s(&self.gitdir.join(entry));
+            a.extend(["--ro-bind-try".to_owned(), p.clone(), p]);
+        }
+        a.extend([
+            "--ro-bind".to_owned(),
+            s(&self.proxy_dir),
+            SANDBOX_PROXY_DIR.to_owned(),
+            "--chdir".to_owned(),
+            s(&self.src_dir),
+            "--".to_owned(),
+        ]);
+        let exe = s(&self.exe);
+        a.extend([
+            exe.clone(),
+            "sandbox-init".to_owned(),
+            "--proxy-socket".to_owned(),
+            format!("{SANDBOX_PROXY_DIR}/{PROXY_SOCKET_NAME}"),
+            "--listen".to_owned(),
+            PROXY_LISTEN.to_owned(),
+            "--".to_owned(),
+            exe,
+            "sandbox-exec".to_owned(),
+        ]);
+        for p in self.rw_paths() {
+            a.extend(["--rw".to_owned(), s(&p)]);
+        }
+        for p in self.ro_paths() {
+            a.extend(["--ro".to_owned(), s(&p)]);
+        }
+        a.push("--".to_owned());
+        a.extend(self.command.iter().cloned());
+        a
+    }
+}
+
+/// Environment of every sandboxed agent (the adapter adds its own).
+pub fn base_env(name: &str, home: &Path) -> Vec<(String, String)> {
+    let proxy = format!("http://{PROXY_LISTEN}");
+    let mut env: Vec<(String, String)> = vec![
+        ("HOME".into(), s(home)),
+        (
+            "PATH".into(),
+            "/run/current-system/sw/bin:/bin:/usr/bin".into(),
+        ),
+        ("TERM".into(), "xterm-256color".into()),
+        ("LANG".into(), "C.UTF-8".into()),
+        ("NEUROX_WORKTREE".into(), name.into()),
+        ("NO_PROXY".into(), "localhost,127.0.0.1,::1".into()),
+        ("no_proxy".into(), "localhost,127.0.0.1,::1".into()),
+    ];
+    for var in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        env.push((var.into(), proxy.clone()));
+    }
+    env
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plan() -> SandboxPlan {
+        SandboxPlan {
+            id: "a".into(),
+            worktree_dir: "/var/lib/neurox/worktrees/a".into(),
+            src_dir: "/var/lib/neurox/worktrees/a/src".into(),
+            gitdir: "/home/u/repo/.git".into(),
+            proxy_dir: "/run/neurox-proxy/a".into(),
+            exe: "/nix/store/x/bin/agentd".into(),
+            command: vec!["bash".into(), "-i".into()],
+        }
+    }
+
+    fn position(argv: &[String], window: &[&str]) -> Option<usize> {
+        argv.windows(window.len())
+            .position(|w| w.iter().zip(window).all(|(a, b)| a == b))
+    }
+
+    #[test]
+    fn unshares_every_namespace_and_maps_root() {
+        let argv = plan().argv();
+        assert_eq!(&argv[..3], ["setsid", "-c", "bwrap"]);
+        for flag in [
+            "--unshare-user",
+            "--unshare-pid",
+            "--unshare-net",
+            "--unshare-uts",
+            "--unshare-ipc",
+        ] {
+            assert!(argv.iter().any(|a| a == flag), "missing {flag}");
+        }
+        assert!(position(&argv, &["--uid", "0"]).is_some());
+        assert!(position(&argv, &["--die-with-parent"]).is_some());
+    }
+
+    #[test]
+    fn git_control_files_are_read_only_after_the_rw_bind() -> Result<(), String> {
+        let argv = plan().argv();
+        let rw = position(&argv, &["--bind", "/home/u/repo/.git", "/home/u/repo/.git"])
+            .ok_or("no git bind")?;
+        let ro = position(
+            &argv,
+            &[
+                "--ro-bind-try",
+                "/home/u/repo/.git/hooks",
+                "/home/u/repo/.git/hooks",
+            ],
+        )
+        .ok_or("no hooks ro-bind")?;
+        assert!(ro > rw, "later mounts must override the rw bind");
+        assert!(position(
+            &argv,
+            &[
+                "--ro-bind-try",
+                "/home/u/repo/.git/config",
+                "/home/u/repo/.git/config"
+            ]
+        )
+        .is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn nothing_else_of_the_host_is_writable() {
+        let argv = plan().argv();
+        let rw_binds: Vec<&String> = argv
+            .windows(2)
+            .filter(|w| w[0] == "--bind")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(
+            rw_binds,
+            ["/var/lib/neurox/worktrees/a", "/home/u/repo/.git"]
+        );
+    }
+
+    #[test]
+    fn agent_command_runs_last_through_init_and_exec() -> Result<(), String> {
+        let argv = plan().argv();
+        let init =
+            position(&argv, &["/nix/store/x/bin/agentd", "sandbox-init"]).ok_or("no init")?;
+        let exec =
+            position(&argv, &["/nix/store/x/bin/agentd", "sandbox-exec"]).ok_or("no exec")?;
+        assert!(init < exec);
+        assert_eq!(&argv[argv.len() - 3..], ["--", "bash", "-i"]);
+        assert!(position(&argv, &["--rw", "/var/lib/neurox/worktrees/a"]).is_some());
+        assert!(position(&argv, &["--ro", "/nix"]).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn proxy_env_points_to_forwarder() {
+        let env = base_env("a", Path::new("/h"));
+        assert!(env.contains(&("HTTPS_PROXY".into(), "http://127.0.0.1:3128".into())));
+        assert!(env.contains(&("HOME".into(), "/h".into())));
+    }
+}
