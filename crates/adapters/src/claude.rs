@@ -93,10 +93,36 @@ impl Adapter for Claude {
             config["customApiKeyResponses"] =
                 serde_json::json!({ "approved": [tail], "rejected": [] });
         }
-        vec![HomeFile {
-            path: ".claude.json".to_owned(),
-            contents: config.to_string(),
-        }]
+        let hook = ws.hook.display();
+        // Hooks (ADR 0006): checkpoint before edits and commands; after a
+        // Bash call, add the system context when something went wrong.
+        let settings = serde_json::json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": "Edit|Write|MultiEdit|NotebookEdit|Bash",
+                    "hooks": [{ "type": "command", "command": format!("{hook} hook claude-pre-tool"), "timeout": 120 }]
+                }],
+                "PostToolUse": [{
+                    "matcher": "Bash",
+                    "hooks": [{ "type": "command", "command": format!("{hook} hook claude-post-tool"), "timeout": 30 }]
+                }]
+            }
+        });
+        vec![
+            HomeFile {
+                path: ".claude.json".to_owned(),
+                contents: config.to_string(),
+            },
+            HomeFile {
+                path: ".claude/settings.json".to_owned(),
+                contents: settings.to_string(),
+            },
+            // User-level memory: read by Claude Code in every session.
+            HomeFile {
+                path: ".claude/CLAUDE.md".to_owned(),
+                contents: crate::system_notes(ws.hook),
+            },
+        ]
     }
 }
 
@@ -130,8 +156,16 @@ mod tests {
         let ws = Workspace {
             src: Path::new("/var/lib/neurox/worktrees/a/src"),
             home: Path::new("/var/lib/neurox/worktrees/a/home"),
+            hook: Path::new("/nix/store/x/bin/agentd"),
         };
         let files = Claude.home_files(ws, Some("sk-ant-api03-0123456789abcdefghijKLMN"));
+        let settings: serde_json::Value = serde_json::from_str(&files[1].contents)?;
+        assert_eq!(
+            settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+            "/nix/store/x/bin/agentd hook claude-pre-tool"
+        );
+        assert_eq!(settings["hooks"]["PostToolUse"][0]["matcher"], "Bash");
+        assert!(files[2].contents.contains("hook verify"));
         let config: serde_json::Value = serde_json::from_str(&files[0].contents)?;
         assert_eq!(
             config["projects"]["/var/lib/neurox/worktrees/a/src"]["hasTrustDialogAccepted"],

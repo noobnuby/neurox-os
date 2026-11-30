@@ -43,6 +43,11 @@ enum Cmd {
         #[arg(last = true, required = true)]
         argv: Vec<String>,
     },
+    /// In-sandbox hooks for agents (talk to the agent socket).
+    Hook {
+        #[command(subcommand)]
+        kind: agentd::hook::HookCmd,
+    },
     /// Internal: applies Landlock and seccomp, then execs the agent.
     #[command(hide = true)]
     SandboxExec {
@@ -95,6 +100,14 @@ fn main() -> ExitCode {
                     ExitCode::from(126)
                 }
             }
+        }
+        Some(Cmd::Hook { kind }) => {
+            let code = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map(|rt| rt.block_on(agentd::hook::run(kind)))
+                .unwrap_or(0);
+            ExitCode::from(u8::try_from(code).unwrap_or(1))
         }
         Some(Cmd::Shim { spec }) => {
             init_tracing();

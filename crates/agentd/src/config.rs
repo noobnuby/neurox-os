@@ -20,6 +20,8 @@ pub struct Config {
     pub run_dir: PathBuf,
     /// Per-worktree proxy sockets; must be traversable by the human user.
     pub proxy_dir: PathBuf,
+    /// Per-worktree agent sockets (ADR 0006); traversable by the human user.
+    pub agent_dir: PathBuf,
     pub network: NetworkConfig,
     pub resources: ResourceConfig,
     /// USD per million tokens, keyed by model id prefix (longest match wins).
@@ -51,6 +53,7 @@ impl Default for Config {
             state_dir: PathBuf::from("/var/lib/neurox"),
             run_dir: PathBuf::from("/run/agentd"),
             proxy_dir: PathBuf::from("/run/neurox-proxy"),
+            agent_dir: PathBuf::from("/run/neurox-agent"),
             network: NetworkConfig::default(),
             resources: ResourceConfig::default(),
             pricing: default_pricing(),
@@ -206,6 +209,9 @@ impl Config {
     }
     pub fn shim_socket(&self, id: &str) -> PathBuf {
         self.run_dir.join("wt").join(format!("{id}.sock"))
+    }
+    pub fn wt_agent_dir(&self, id: &str) -> PathBuf {
+        self.agent_dir.join(id)
     }
     pub fn wt_proxy_dir(&self, id: &str) -> PathBuf {
         self.proxy_dir.join(id)

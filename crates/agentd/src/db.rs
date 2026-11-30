@@ -119,6 +119,15 @@ pub const SETTINGS: &[Setting] = &[
         },
     },
     Setting {
+        key: "wt.retry_limit",
+        default: "5",
+        description: "Stop a worktree after the same failure this many times in a row",
+        validate: |v| match v.parse::<u32>() {
+            Ok(1..=100) => Ok(()),
+            _ => Err("expected a number from 1 to 100".to_owned()),
+        },
+    },
+    Setting {
         key: "wt.auto_resume",
         default: "false",
         description: "Resume worktrees that were running before a reboot",
