@@ -103,8 +103,8 @@ in
       after = [ "local-fs.target" ];
       restartTriggers = [ agentdConfig ];
       environment.RUST_LOG = cfg.logLevel;
-      # Tools agentd runs: git (as the user), btrfs, bwrap, setsid, systemd-run.
-      path = [ pkgs.git pkgs.btrfs-progs pkgs.bubblewrap pkgs.util-linux config.systemd.package ];
+      # Tools agentd runs: git (as the user), btrfs, bwrap, setsid, rsync, systemd-run.
+      path = [ pkgs.git pkgs.btrfs-progs pkgs.bubblewrap pkgs.util-linux pkgs.rsync config.systemd.package ];
       serviceConfig = {
         Type = "simple";
         ExecStart = "${cfg.package}/bin/agentd --socket /run/agentd/agentd.sock --config /etc/neurox/agentd.toml";

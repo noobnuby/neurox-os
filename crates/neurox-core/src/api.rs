@@ -266,9 +266,17 @@ method!(
     /// Stop the agent (`paused`).
     WtStop, "wt.stop", WtRef => WtInfo
 );
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WtResumeParams {
+    pub name: WtName,
+    /// New budget, e.g. `10usd` (needed to resume from `budget_exceeded`).
+    #[serde(default)]
+    pub budget: Option<String>,
+}
+
 method!(
-    /// Restart the agent of a paused or failed worktree.
-    WtResume, "wt.resume", WtRef => WtInfo
+    /// Restart the agent of a paused, failed or budget_exceeded worktree.
+    WtResume, "wt.resume", WtResumeParams => WtInfo
 );
 method!(
     /// Delete a worktree; a final snapshot and the branch are kept.
@@ -359,6 +367,184 @@ method!(
 );
 method!(
     ConfigSet, "config.set", ConfigSetParams => ConfigEntry
+);
+
+// ---------------------------------------------------------------- system
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Something that happened on the system (docs/spec.md §10 "상태 출처").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysEvent {
+    pub id: i64,
+    pub ts: i64,
+    /// Worktree the event belongs to, if any.
+    pub worktree: Option<WtName>,
+    /// `oom_kill`, `disk`, `pressure`, `kernel`, `hardware`, `budget`, `retry_limit`, ...
+    pub kind: String,
+    pub severity: Severity,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiskUsage {
+    pub mount: String,
+    pub used_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuStatus {
+    pub name: String,
+    pub memory_used_bytes: u64,
+    pub memory_total_bytes: u64,
+    pub utilization_percent: Option<f32>,
+}
+
+/// PSI `some avg10` values in percent.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pressure {
+    pub cpu: f32,
+    pub memory: f32,
+    pub io: f32,
+}
+
+/// `sys status`: resources and recent anomalies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SystemStatus {
+    pub cpu_percent: f32,
+    pub memory_used_bytes: u64,
+    pub memory_total_bytes: u64,
+    pub disks: Vec<DiskUsage>,
+    pub gpus: Vec<GpuStatus>,
+    pub pressure: Pressure,
+    /// Warnings and errors of the last 10 minutes.
+    pub recent: Vec<SysEvent>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysEventsParams {
+    /// Unix time; default: the last hour.
+    pub since: Option<i64>,
+    pub worktree: Option<WtName>,
+    /// Default 200.
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysUsageParams {
+    pub since: Option<i64>,
+    pub until: Option<i64>,
+}
+
+/// Token usage; `cost_usd` is `None` when it cannot be computed.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub cost_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageRow {
+    pub worktree: WtName,
+    pub agent: String,
+    /// `false` when the agent does not report usage ("알 수 없음").
+    pub known: bool,
+    pub usage: Usage,
+    /// Budget in USD, if set.
+    pub budget_usd: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageReport {
+    pub rows: Vec<UsageRow>,
+    /// Per agent adapter.
+    pub by_agent: Vec<(String, Usage)>,
+    pub total: Usage,
+}
+
+method!(
+    SysStatus, "sys.status", () => SystemStatus
+);
+method!(
+    SysEvents, "sys.events", SysEventsParams => Vec<SysEvent>
+);
+method!(
+    SysUsage, "sys.usage", SysUsageParams => UsageReport
+);
+
+// ------------------------------------------------------------- snapshots
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotInfo {
+    /// `<unix-time>-<n>`, sortable.
+    pub id: String,
+    pub worktree: WtName,
+    pub created_at: i64,
+    pub reason: String,
+    /// Commit checked out when the snapshot was taken.
+    pub head: String,
+    /// Taken automatically (hook, resume, review) rather than by request.
+    pub auto: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapCreateParams {
+    pub name: WtName,
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapRollbackParams {
+    pub name: WtName,
+    /// Snapshot id; default: the latest.
+    pub snapshot: Option<String>,
+}
+
+method!(
+    SnapList, "snap.list", WtRef => Vec<SnapshotInfo>
+);
+method!(
+    SnapCreate, "snap.create", SnapCreateParams => SnapshotInfo
+);
+method!(
+    /// Restore files, build outputs, HEAD and index to a snapshot.
+    SnapRollback, "snap.rollback", SnapRollbackParams => SnapshotInfo
+);
+
+// ---------------------------------------------------------------- review
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewDiff {
+    pub base: String,
+    /// Unified diff: commits, uncommitted changes and untracked files.
+    pub diff: String,
+    pub changes: Changes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewCommentParams {
+    pub name: WtName,
+    /// `path:line`, repository-relative.
+    pub location: String,
+    pub text: String,
+}
+
+method!(
+    ReviewDiffGet, "review.diff", WtRef => ReviewDiff
+);
+method!(
+    /// Send line-level feedback to the agent.
+    ReviewComment, "review.comment", ReviewCommentParams => ()
 );
 
 #[cfg(test)]

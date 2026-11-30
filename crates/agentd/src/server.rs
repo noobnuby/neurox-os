@@ -111,7 +111,10 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
         WtLogs::NAME => call::<WtLogs, _, _>(p, |p| d.logs(p)).await,
         WtStop::NAME => call::<WtStop, _, _>(p, |p| async move { d.stop(&p.name).await }).await,
         WtResume::NAME => {
-            call::<WtResume, _, _>(p, |p| async move { d.resume(&p.name).await }).await
+            call::<WtResume, _, _>(p, |p| async move {
+                d.resume_with_budget(&p.name, p.budget).await
+            })
+            .await
         }
         WtRm::NAME => call::<WtRm, _, _>(p, |p| async move { d.rm(&p.name).await }).await,
         WtAttach::NAME => match params::<WtAttach>(p) {
@@ -135,6 +138,25 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
         ConfigSet::NAME => {
             call::<ConfigSet, _, _>(p, |p| async move { d.config_set(&p.key, &p.value) }).await
         }
+        SysStatus::NAME => call::<SysStatus, _, _>(p, |()| async { d.sys_status() }).await,
+        SysEvents::NAME => call::<SysEvents, _, _>(p, |p| async move { d.sys_events(&p) }).await,
+        SysUsage::NAME => call::<SysUsage, _, _>(p, |p| async move { d.sys_usage(&p) }).await,
+        SnapList::NAME => call::<SnapList, _, _>(p, |p| async move { d.snap_list(&p.name) }).await,
+        SnapCreate::NAME => {
+            call::<SnapCreate, _, _>(p, |p| async move { d.snap_create(&p.name, p.reason).await })
+                .await
+        }
+        SnapRollback::NAME => {
+            call::<SnapRollback, _, _>(
+                p,
+                |p| async move { d.snap_rollback(&p.name, p.snapshot).await },
+            )
+            .await
+        }
+        ReviewDiffGet::NAME => {
+            call::<ReviewDiffGet, _, _>(p, |p| async move { d.review_diff(&p.name).await }).await
+        }
+        ReviewComment::NAME => call::<ReviewComment, _, _>(p, |p| d.review_comment(p)).await,
         other => Err(RpcError::new(
             RpcError::METHOD_NOT_FOUND,
             format!("method not found: {other}"),

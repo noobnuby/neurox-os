@@ -150,6 +150,15 @@ impl Db {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.execute_batch(SCHEMA)?;
+        for schema in [
+            crate::collector::SCHEMA,
+            crate::snapshot::SCHEMA,
+            crate::verify::SCHEMA,
+        ] {
+            if !schema.is_empty() {
+                conn.execute_batch(schema)?;
+            }
+        }
         Ok(Self { conn })
     }
 
@@ -295,6 +304,26 @@ impl Db {
         Self::event_tx(&tx, name, now, "status", &message)?;
         tx.commit()?;
         self.get(name)
+    }
+
+    pub fn set_budget(
+        &mut self,
+        name: &WtName,
+        budget: Option<&str>,
+        now: i64,
+    ) -> Result<(), DbError> {
+        let tx = self.conn.transaction()?;
+        let n = tx.execute(
+            "UPDATE worktrees SET budget = ?2, updated_at = ?3 WHERE name = ?1",
+            params![name.as_str(), budget, now],
+        )?;
+        if n == 0 {
+            return Err(DbError::NotFound(name.clone()));
+        }
+        let message = format!("budget set to {}", budget.unwrap_or("none"));
+        Self::event_tx(&tx, name, now, "budget", &message)?;
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn delete(&mut self, name: &WtName, now: i64) -> Result<(), DbError> {

@@ -128,6 +128,7 @@ async fn serve(socket: PathBuf, config: PathBuf) -> anyhow::Result<()> {
     if let Err(e) = daemon.recover().await {
         tracing::error!(error = %e.message, "recovery incomplete");
     }
+    daemon.start_background();
     agentd::listener::run(&socket, daemon, shutdown_signal()).await?;
     Ok(())
 }

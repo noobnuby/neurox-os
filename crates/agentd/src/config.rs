@@ -1,6 +1,7 @@
 //! agentd configuration (`/etc/neurox/agentd.toml`, written by the NixOS
 //! module). User-changeable settings live in the database (`neurox config`).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -21,6 +22,8 @@ pub struct Config {
     pub proxy_dir: PathBuf,
     pub network: NetworkConfig,
     pub resources: ResourceConfig,
+    /// USD per million tokens, keyed by model id prefix (longest match wins).
+    pub pricing: BTreeMap<String, Price>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -50,6 +53,7 @@ impl Default for Config {
             proxy_dir: PathBuf::from("/run/neurox-proxy"),
             network: NetworkConfig::default(),
             resources: ResourceConfig::default(),
+            pricing: default_pricing(),
         }
     }
 }
@@ -92,6 +96,59 @@ pub const DEFAULT_ALLOW: &[&str] = &[
     "cache.nixos.org",
 ];
 
+/// Model prices in USD per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Price {
+    pub input: f64,
+    pub output: f64,
+    /// Default: 1.25 × input (5-minute cache writes).
+    #[serde(default)]
+    pub cache_write: Option<f64>,
+    pub cache_read: f64,
+}
+
+impl Price {
+    const fn new(input: f64, output: f64, cache_read: f64) -> Self {
+        Self {
+            input,
+            output,
+            cache_write: None,
+            cache_read,
+        }
+    }
+
+    pub fn cache_write(&self) -> f64 {
+        self.cache_write.unwrap_or(self.input * 1.25)
+    }
+}
+
+/// Anthropic list prices as of 2026-11-03 (docs/decisions/0006). Cache-read
+/// prices not listed there are taken as 10 % of input. Override in
+/// `[pricing."<model>"]`.
+pub fn default_pricing() -> BTreeMap<String, Price> {
+    [
+        ("claude-fable-5-2", Price::new(8.0, 40.0, 0.20)),
+        ("claude-mythos-5-2", Price::new(8.0, 40.0, 0.20)),
+        ("claude-fable-5-1", Price::new(10.0, 50.0, 1.0)),
+        ("claude-mythos-5-1", Price::new(10.0, 50.0, 1.0)),
+        ("claude-fable-5", Price::new(10.0, 50.0, 1.0)),
+        ("claude-opus-5-5", Price::new(4.0, 20.0, 0.20)),
+        ("claude-opus-5", Price::new(5.0, 25.0, 0.50)),
+        ("claude-opus-4-8", Price::new(5.0, 25.0, 0.50)),
+        ("claude-opus-4-7", Price::new(5.0, 25.0, 0.50)),
+        ("claude-opus-4-6", Price::new(5.0, 25.0, 0.50)),
+        ("claude-sonnet-5-5", Price::new(2.0, 10.0, 0.10)),
+        ("claude-sonnet-5", Price::new(2.0, 10.0, 0.20)),
+        ("claude-sonnet-4-6", Price::new(3.0, 15.0, 0.30)),
+        ("claude-haiku-5-5", Price::new(0.10, 0.50, 0.01)),
+        ("claude-haiku-4-5", Price::new(1.0, 5.0, 0.10)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     #[error("reading {path}: {source}")]
@@ -123,7 +180,12 @@ impl Config {
     }
 
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(text)
+        let mut config: Self = toml::from_str(text)?;
+        // Entries in the file override defaults; unlisted models keep theirs.
+        for (model, price) in default_pricing() {
+            config.pricing.entry(model).or_insert(price);
+        }
+        Ok(config)
     }
 
     pub fn db_path(&self) -> PathBuf {

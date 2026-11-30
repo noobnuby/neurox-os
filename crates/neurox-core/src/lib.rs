@@ -3,6 +3,7 @@
 //! Every type that crosses the agentd API boundary lives in this crate
 //! (docs/spec.md §16). Changing the API requires bumping [`API_VERSION`].
 
+pub mod agent_api;
 pub mod api;
 pub mod exit;
 pub mod names;
@@ -15,4 +16,5 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Version of the agentd API. Bump on any incompatible API change.
 /// 2: worktree, agent and config methods (M1).
-pub const API_VERSION: u32 = 2;
+/// 3: sys, snap and review methods; `wt.resume` takes a budget (M2).
+pub const API_VERSION: u32 = 3;

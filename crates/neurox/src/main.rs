@@ -1,6 +1,10 @@
 //! `neurox`: command line client for agentd (docs/spec.md §12).
 
 mod client;
+mod cmd_review;
+mod cmd_snap;
+mod cmd_sys;
+mod cmd_usage;
 mod format;
 mod terminal;
 
@@ -56,6 +60,83 @@ enum Command {
     /// User settings.
     #[command(subcommand)]
     Config(ConfigCmd),
+    /// System state, events and usage.
+    #[command(subcommand, name = "sys", visible_alias = "system")]
+    Sys(SysCmd),
+    /// Checkpoints.
+    #[command(subcommand, name = "snap", visible_alias = "snapshot")]
+    Snap(SnapCmd),
+    /// Review a worktree's changes.
+    #[command(subcommand)]
+    Review(ReviewCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum SysCmd {
+    /// Resources, GPU and recent anomalies.
+    Status,
+    /// System events (OOM kills, disk, pressure, kernel errors...).
+    Events {
+        /// Start time: Unix seconds or a duration ago such as 30m, 2h, 1d.
+        #[arg(long)]
+        since: Option<String>,
+        /// Only events of this worktree.
+        #[arg(long, value_parser = parse_name)]
+        worktree: Option<WtName>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
+    /// Tokens and cost per worktree and agent.
+    Usage {
+        /// Unix seconds or a duration ago such as 30m, 2h, 7d.
+        #[arg(long)]
+        since: Option<String>,
+        #[arg(long)]
+        until: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SnapCmd {
+    /// Snapshots of a worktree, newest first.
+    List {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+    },
+    /// Take a snapshot now.
+    Create {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Restore files, build outputs and git state to a snapshot.
+    Rollback {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+        /// Snapshot id (default: latest).
+        snapshot: Option<String>,
+        #[arg(short, long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ReviewCmd {
+    /// Changes against the base branch.
+    Diff {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+    },
+    /// Send line-level feedback to the agent.
+    Comment {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+        /// path:line
+        location: String,
+        #[arg(required = true, num_args = 1..)]
+        text: Vec<String>,
+    },
 }
 
 fn parse_name(s: &str) -> Result<WtName, String> {
@@ -113,10 +194,13 @@ enum WtCmd {
         #[arg(value_parser = parse_name)]
         name: WtName,
     },
-    /// Restart a paused or failed agent.
+    /// Restart a paused, failed or over-budget agent.
     Resume {
         #[arg(value_parser = parse_name)]
         name: WtName,
+        /// New budget, e.g. 10usd (required after budget_exceeded).
+        #[arg(long)]
+        budget: Option<String>,
     },
     /// Delete a worktree (a snapshot and the branch are kept).
     Rm {
@@ -244,6 +328,47 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
         Command::Wt(cmd) => wt(cli, &mut c, cmd).await?,
         Command::Agent(cmd) => agent(cli, &mut c, cmd).await?,
         Command::Config(cmd) => config(cli, &mut c, cmd).await?,
+        Command::Sys(cmd) => match cmd {
+            SysCmd::Status => cmd_sys::status(cli.json, &mut c).await?,
+            SysCmd::Events {
+                since,
+                worktree,
+                limit,
+            } => {
+                cmd_sys::events(cli.json, &mut c, since.as_deref(), worktree.clone(), *limit)
+                    .await?
+            }
+            SysCmd::Usage { since, until } => {
+                cmd_usage::usage(cli.json, &mut c, since.as_deref(), until.as_deref()).await?
+            }
+        },
+        Command::Snap(cmd) => match cmd {
+            SnapCmd::List { name } => cmd_snap::list(cli.json, &mut c, name).await?,
+            SnapCmd::Create { name, reason } => {
+                cmd_snap::create(cli.json, &mut c, name, reason.clone()).await?
+            }
+            SnapCmd::Rollback {
+                name,
+                snapshot,
+                yes,
+            } => {
+                if !yes {
+                    confirm(&format!(
+                        "Roll back {name} to {}? Changes since then are lost (a snapshot of them is kept only if you take one). [y/N] ",
+                        snapshot.as_deref().unwrap_or("the latest snapshot")
+                    ))?;
+                }
+                cmd_snap::rollback(cli.json, &mut c, name, snapshot.clone()).await?
+            }
+        },
+        Command::Review(cmd) => match cmd {
+            ReviewCmd::Diff { name } => cmd_review::diff(cli.json, &mut c, name).await?,
+            ReviewCmd::Comment {
+                name,
+                location,
+                text,
+            } => cmd_review::comment(cli.json, &mut c, name, location, &text.join(" ")).await?,
+        },
     }
     Ok(exit::ExitCode::Success)
 }
@@ -324,8 +449,13 @@ async fn wt(cli: &Cli, c: &mut Client, cmd: &WtCmd) -> anyhow::Result<()> {
             let info = c.call::<WtStop>(WtRef { name: name.clone() }).await?;
             print_info(cli, &info, "stopped")?;
         }
-        WtCmd::Resume { name } => {
-            let info = c.call::<WtResume>(WtRef { name: name.clone() }).await?;
+        WtCmd::Resume { name, budget } => {
+            let info = c
+                .call::<WtResume>(WtResumeParams {
+                    name: name.clone(),
+                    budget: budget.clone(),
+                })
+                .await?;
             print_info(cli, &info, "resumed")?;
         }
         WtCmd::Rm { name, yes } => {

@@ -54,60 +54,63 @@ impl From<DbError> for RpcError {
 }
 
 pub struct Daemon {
-    cfg: Config,
+    pub(crate) cfg: Config,
     db: Mutex<Db>,
-    human: HumanUser,
-    exe: PathBuf,
-    path_env: String,
+    pub(crate) human: HumanUser,
+    pub(crate) exe: PathBuf,
     policy: Arc<Policy>,
     net_log: proxy::NetLogger,
-    boot_id: String,
+    pub(crate) boot_id: String,
     secrets: SecretStore,
     proxies: Mutex<HashMap<String, JoinHandle<()>>>,
     monitors: Mutex<HashMap<String, JoinHandle<()>>>,
+    /// Agent-socket servers (ADR 0006), one per live worktree.
+    #[allow(dead_code)] // TODO(M2 lead): used by agent_server
+    pub(crate) agent_servers: Mutex<HashMap<String, JoinHandle<()>>>,
     /// Serializes lifecycle changes (create/stop/resume/rm/recover).
-    lifecycle: tokio::sync::Mutex<()>,
+    pub(crate) lifecycle: tokio::sync::Mutex<()>,
+    pub(crate) git: util::Git,
+    pub(crate) collector: Arc<crate::collector::Collector>,
+    pub(crate) snapshots: crate::snapshot::Snapshots,
+    #[allow(dead_code)] // TODO(M2 lead): used by agent_server
+    pub(crate) retry: crate::verify::RetryTracker,
 }
 
 /// Result of running an external command.
-async fn run(mut cmd: Command, what: &str) -> Result<String, RpcError> {
-    cmd.stdin(Stdio::null()).kill_on_drop(true);
-    let out = cmd
-        .output()
-        .await
-        .map_err(|e| failed(format!("{what}: {e}")))?;
-    if !out.status.success() {
-        return Err(failed(format!(
-            "{what} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+async fn run(cmd: Command, what: &str) -> Result<String, RpcError> {
+    util::run(cmd, what).await
 }
 
-fn io_failed(what: &str) -> impl Fn(std::io::Error) -> RpcError + '_ {
-    move |e| failed(format!("{what}: {e}"))
-}
+use crate::util::io_failed;
 
 impl Daemon {
     pub fn new(cfg: Config, db: Db, human: HumanUser, exe: PathBuf) -> Self {
         let policy = Arc::new(Policy::new(&cfg.network.allow));
         let secrets = SecretStore::new(&cfg.secrets_dir());
         let net_log = Self::net_sink(cfg.db_path());
+        let path_env =
+            std::env::var("PATH").unwrap_or_else(|_| "/run/current-system/sw/bin".to_owned());
+        let git = util::Git {
+            human: human.clone(),
+            path_env,
+        };
         Self {
             net_log,
+            collector: Arc::new(crate::collector::Collector::new(&cfg)),
+            snapshots: crate::snapshot::Snapshots::new(&cfg),
+            retry: crate::verify::RetryTracker::new(&cfg.db_path()),
             cfg,
             db: Mutex::new(db),
             human,
             exe,
-            path_env: std::env::var("PATH")
-                .unwrap_or_else(|_| "/run/current-system/sw/bin".to_owned()),
             policy,
             boot_id: util::boot_id(),
             secrets,
             proxies: Mutex::new(HashMap::new()),
             monitors: Mutex::new(HashMap::new()),
+            agent_servers: Mutex::new(HashMap::new()),
             lifecycle: tokio::sync::Mutex::new(()),
+            git,
         }
     }
 
@@ -115,7 +118,7 @@ impl Daemon {
         &self.cfg
     }
 
-    fn db(&self) -> Result<std::sync::MutexGuard<'_, Db>, RpcError> {
+    pub(crate) fn db(&self) -> Result<std::sync::MutexGuard<'_, Db>, RpcError> {
         self.db
             .lock()
             .map_err(|_| RpcError::new(RpcError::INTERNAL_ERROR, "database lock poisoned"))
@@ -140,26 +143,8 @@ impl Daemon {
 
     // ------------------------------------------------------------ commands
 
-    fn git(&self, dir: &Path) -> Command {
-        let mut cmd = Command::new("git");
-        cmd.arg("-C")
-            .arg(dir)
-            .uid(self.human.uid)
-            .gid(self.human.gid)
-            .env_clear()
-            .env("HOME", &self.human.home)
-            .env("PATH", &self.path_env)
-            .env("GIT_TERMINAL_PROMPT", "0");
-        cmd
-    }
-
     async fn git_out(&self, dir: &Path, args: &[&str]) -> Result<String, RpcError> {
-        let mut cmd = self.git(dir);
-        cmd.args(args);
-        Ok(run(cmd, &format!("git {}", args.join(" ")))
-            .await?
-            .trim()
-            .to_owned())
+        self.git.out(dir, args).await
     }
 
     async fn btrfs(&self, args: &[&str]) -> Result<(), RpcError> {
@@ -170,32 +155,32 @@ impl Daemon {
             .map(drop)
     }
 
-    async fn systemctl(&self, args: &[&str]) -> Result<String, RpcError> {
+    pub(crate) async fn systemctl(&self, args: &[&str]) -> Result<String, RpcError> {
         let mut cmd = Command::new("systemctl");
         cmd.args(args);
         run(cmd, &format!("systemctl {}", args.join(" "))).await
     }
 
-    fn chown_human(&self, path: &Path) -> Result<(), RpcError> {
+    pub(crate) fn chown_human(&self, path: &Path) -> Result<(), RpcError> {
         std::os::unix::fs::chown(path, Some(self.human.uid), Some(self.human.gid))
             .map_err(io_failed("chown"))
     }
 
     // ------------------------------------------------------------- paths
 
-    fn wt_dir(&self, name: &WtName) -> PathBuf {
+    pub(crate) fn wt_dir(&self, name: &WtName) -> PathBuf {
         self.cfg.worktrees_dir().join(name.id())
     }
 
-    fn state_dir(&self, name: &WtName) -> PathBuf {
+    pub(crate) fn state_dir(&self, name: &WtName) -> PathBuf {
         self.cfg.wt_state_dir(&name.id())
     }
 
-    fn exit_file(&self, name: &WtName) -> PathBuf {
+    pub(crate) fn exit_file(&self, name: &WtName) -> PathBuf {
         self.state_dir(name).join("exit.json")
     }
 
-    fn transcript(&self, name: &WtName) -> PathBuf {
+    pub(crate) fn transcript(&self, name: &WtName) -> PathBuf {
         self.state_dir(name).join("transcript.log")
     }
 
@@ -446,7 +431,7 @@ impl Daemon {
             .map_err(|_| RpcError::new(RpcError::INTERNAL_ERROR, "task map lock poisoned"))
     }
 
-    fn stop_tasks(&self, name: &WtName) {
+    pub(crate) fn stop_tasks(&self, name: &WtName) {
         let id = name.id();
         for map in [&self.proxies, &self.monitors] {
             if let Ok(mut map) = map.lock() {
@@ -458,7 +443,11 @@ impl Daemon {
     }
 
     /// Starts proxy, shim (in a transient scope) and monitor.
-    async fn start_agent(self: &Arc<Self>, rec: &WtRecord, resume: bool) -> Result<(), RpcError> {
+    pub(crate) async fn start_agent(
+        self: &Arc<Self>,
+        rec: &WtRecord,
+        resume: bool,
+    ) -> Result<(), RpcError> {
         let name = &rec.info.name;
         let id = name.id();
         let adapter = neurox_adapters::get(&rec.info.agent)
@@ -696,7 +685,7 @@ impl Daemon {
         self.resume_locked(name).await
     }
 
-    async fn resume_locked(self: &Arc<Self>, name: &WtName) -> Result<WtInfo, RpcError> {
+    pub(crate) async fn resume_locked(self: &Arc<Self>, name: &WtName) -> Result<WtInfo, RpcError> {
         let rec = self.db()?.get(name)?;
         if !rec.info.status.can_become(WtStatus::Running) || rec.info.status == WtStatus::Creating {
             return Err(api_err(
@@ -780,7 +769,7 @@ impl Daemon {
 
     // --------------------------------------------------------- send/attach
 
-    fn require_live(&self, name: &WtName) -> Result<WtRecord, RpcError> {
+    pub(crate) fn require_live(&self, name: &WtName) -> Result<WtRecord, RpcError> {
         let rec = self.db()?.get(name)?;
         if !rec.info.status.is_live() {
             return Err(api_err(
@@ -791,7 +780,11 @@ impl Daemon {
         Ok(rec)
     }
 
-    async fn shim_connect(&self, name: &WtName, hello: &Hello) -> Result<UnixStream, RpcError> {
+    pub(crate) async fn shim_connect(
+        &self,
+        name: &WtName,
+        hello: &Hello,
+    ) -> Result<UnixStream, RpcError> {
         let mut stream = UnixStream::connect(self.cfg.shim_socket(&name.id()))
             .await
             .map_err(|e| failed(format!("cannot reach the agent of {name}: {e}")))?;
@@ -854,14 +847,15 @@ impl Daemon {
             })
             .collect();
         let mut conflicts = crate::changes::conflicts(&with_changes);
+        let costs: HashMap<WtName, Option<f64>> = self.costs().into_iter().collect();
         Ok(records
             .into_iter()
             .zip(changes)
             .map(|(rec, changes)| WtSummary {
                 conflicts: conflicts.remove(&rec.info.name).unwrap_or_default(),
+                cost_usd: costs.get(&rec.info.name).copied().flatten(),
                 info: rec.info,
                 changes,
-                cost_usd: None,
             })
             .collect())
     }
