@@ -226,9 +226,26 @@ where
     };
     record.host = target.host.clone();
     record.port = target.port;
-    // TODO(M3 subagent "network"): while an `ask` is pending, notice the
-    // client hanging up and record the request as refused (ADR 0007).
-    match gate(target.host.clone(), target.port).await {
+    // While an `ask` is pending (possibly for minutes), notice the client
+    // hanging up and record the request as refused (ADR 0007). Bytes the
+    // client sends meanwhile (a request body, an eager TLS hello) are kept
+    // and forwarded once connected.
+    let mut early = Vec::new();
+    let decision = match decide_watching(
+        &mut client,
+        gate(target.host.clone(), target.port),
+        &mut early,
+    )
+    .await
+    {
+        Ok(decision) => decision,
+        Err(reason) => {
+            tracing::info!(%worktree, host = %target.host, port = target.port, %reason, "proxy request abandoned");
+            record.reason = reason;
+            return record;
+        }
+    };
+    match decision {
         Decision::Deny(reason) => {
             record.reason = reason;
             let _ = respond(&mut client, 403, "Forbidden", &record.reason).await;
@@ -253,19 +270,60 @@ where
         // Plain HTTP: forward the request head; the server answers directly.
         upstream.write_all(&head).await
     };
+    let setup = match setup {
+        Ok(()) if !early.is_empty() => upstream.write_all(&early).await,
+        other => other,
+    };
     if let Err(e) = setup {
         record.reason = format!("{}; {e}", record.reason);
         return record;
     }
     match tokio::io::copy_bidirectional(&mut client, &mut upstream).await {
         Ok((up, down)) => {
-            record.bytes_up = up + if target.connect { 0 } else { head.len() as u64 };
+            let sent_before =
+                early.len() as u64 + if target.connect { 0 } else { head.len() as u64 };
+            record.bytes_up = up + sent_before;
             record.bytes_down = down;
         }
         Err(e) => tracing::debug!(error = %e, "proxied connection ended with error"),
     }
     record
 }
+
+/// Awaits `decision` while watching the client. A CONNECT client normally
+/// sends nothing until it gets the 200; a plain-HTTP client may send its
+/// request body. Such bytes are appended to `early` (up to [`MAX_EARLY`],
+/// after which the client is no longer read until the decision). `Err` with
+/// the reason when the client closes the connection first.
+async fn decide_watching<S, F>(
+    client: &mut S,
+    decision: F,
+    early: &mut Vec<u8>,
+) -> Result<Decision, String>
+where
+    S: AsyncRead + Unpin,
+    F: std::future::Future<Output = Decision>,
+{
+    tokio::pin!(decision);
+    let mut byte = [0u8; 1];
+    loop {
+        let watching = early.len() < MAX_EARLY;
+        tokio::select! {
+            d = &mut decision => return Ok(d),
+            // `read` is cancel-safe: a byte is never lost when the decision wins.
+            r = client.read(&mut byte), if watching => match r {
+                Ok(0) => return Err(CLIENT_GONE.to_owned()),
+                Ok(_) => early.push(byte[0]),
+                Err(e) => return Err(format!("{CLIENT_GONE} ({e})")),
+            },
+        }
+    }
+}
+
+/// Reason recorded when the client hangs up before the gate decides.
+const CLIENT_GONE: &str = "client disconnected while waiting for approval";
+/// Most bytes buffered from the client while the gate decides.
+const MAX_EARLY: usize = 64 * 1024;
 
 /// Reads up to the end of the request head (`\r\n\r\n`).
 async fn read_head<S: AsyncRead + Unpin>(client: &mut S) -> Result<Vec<u8>, String> {
@@ -457,6 +515,82 @@ mod tests {
         let (response, record) = exchange(b"CONNECT localhost:22 HTTP/1.1\r\n\r\n", &p).await;
         assert!(response.starts_with("HTTP/1.1 502"), "{response}");
         assert!(!record.allowed);
+    }
+
+    type GateFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Decision> + Send>>;
+
+    /// A gate that never decides, like an `ask` nobody answers.
+    fn pending_gate() -> NetworkGate {
+        Arc::new(|_host: String, _port: u16| -> GateFuture {
+            Box::pin(std::future::pending::<Decision>())
+        })
+    }
+
+    /// Sends `request`, hangs up, and returns what `handle` recorded.
+    async fn hang_up_while_pending(request: &[u8]) -> crate::db::NetRecord {
+        let (mut client, server) = tokio::io::duplex(64 * 1024);
+        let gate = pending_gate();
+        let task = tokio::spawn(async move { handle(server, "wt", &gate).await });
+        let _ = client.write_all(request).await;
+        drop(client);
+        match tokio::time::timeout(std::time::Duration::from_secs(5), task).await {
+            Ok(Ok(record)) => record,
+            Ok(Err(e)) => panic!("proxy task panicked: {e}"),
+            Err(_) => panic!("handle kept waiting after the client hung up"),
+        }
+    }
+
+    #[tokio::test]
+    async fn connect_client_hanging_up_during_ask_is_refused() {
+        let record = hang_up_while_pending(b"CONNECT slow.example:443 HTTP/1.1\r\n\r\n").await;
+        assert!(!record.allowed);
+        assert_eq!(record.reason, CLIENT_GONE);
+        assert_eq!(record.host, "slow.example");
+        assert_eq!(record.port, 443);
+    }
+
+    #[tokio::test]
+    async fn http_client_with_body_hanging_up_during_ask_is_refused() {
+        let record = hang_up_while_pending(
+            b"POST http://slow.example/x HTTP/1.1\r\nContent-Length: 5\r\n\r\nhello",
+        )
+        .await;
+        assert!(!record.allowed);
+        assert_eq!(record.reason, CLIENT_GONE);
+        assert_eq!(record.port, 80);
+    }
+
+    #[tokio::test]
+    async fn bytes_sent_while_waiting_are_kept() {
+        let (mut client, mut server) = tokio::io::duplex(1024);
+        let _ = client.write_all(b"body").await;
+        let decision = async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            Decision::Allow("ok".to_owned())
+        };
+        let mut early = Vec::new();
+        let result = decide_watching(&mut server, decision, &mut early).await;
+        assert_eq!(result, Ok(Decision::Allow("ok".to_owned())));
+        assert_eq!(early, b"body");
+        // The client is still connected and can keep talking.
+        let _ = client.write_all(b"!").await;
+        let mut byte = [0u8; 1];
+        assert_eq!(server.read(&mut byte).await.ok(), Some(1));
+        assert_eq!(&byte, b"!");
+    }
+
+    #[tokio::test]
+    async fn decision_before_any_client_data_returns_immediately() {
+        let (_client, mut server) = tokio::io::duplex(1024);
+        let mut early = Vec::new();
+        let result = decide_watching(
+            &mut server,
+            async { Decision::Deny("no".to_owned()) },
+            &mut early,
+        )
+        .await;
+        assert_eq!(result, Ok(Decision::Deny("no".to_owned())));
+        assert!(early.is_empty());
     }
 
     #[tokio::test]
