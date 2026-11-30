@@ -4,6 +4,9 @@ mod client;
 mod cmd_review;
 mod cmd_snap;
 mod cmd_sys;
+mod cmd_approve;
+mod cmd_project;
+mod cmd_secret;
 mod cmd_usage;
 mod format;
 mod terminal;
@@ -69,6 +72,15 @@ enum Command {
     /// Review a worktree's changes.
     #[command(subcommand)]
     Review(ReviewCmd),
+    /// Approval requests and policy.
+    #[command(subcommand)]
+    Approve(ApproveCmd),
+    /// Project settings.
+    #[command(subcommand)]
+    Project(ProjectCmd),
+    /// Secrets held only by agentd (tokens, API keys).
+    #[command(subcommand)]
+    Secret(SecretCmd),
 }
 
 #[derive(Debug, Subcommand)]
@@ -137,6 +149,101 @@ enum ReviewCmd {
         #[arg(required = true, num_args = 1..)]
         text: Vec<String>,
     },
+    /// Push the branch and open a pull request (GitHub; needs GITHUB_TOKEN).
+    Pr {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        body: Option<String>,
+        #[arg(long)]
+        draft: bool,
+    },
+    /// Merge the worktree branch into its base branch.
+    Merge {
+        /// On conflicts, ask the agent to resolve them.
+        #[arg(long)]
+        resolve: bool,
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ApproveCmd {
+    /// Pending requests (with --all, decided ones too).
+    List {
+        #[arg(long)]
+        all: bool,
+    },
+    /// One request with its details (diff).
+    Show { id: i64 },
+    /// Approve a request.
+    Yes {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Deny a request.
+    No {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Show or change the approval policy.
+    #[command(subcommand)]
+    Policy(PolicyCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum PolicyCmd {
+    Get,
+    /// e.g. `set git_push ask`
+    Set { kind: String, decision: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum ProjectCmd {
+    /// Network policy of the project in the current directory.
+    #[command(subcommand)]
+    Network(NetworkCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum NetworkCmd {
+    /// Allow a host (`example.com` or `*.example.com`).
+    Allow {
+        pattern: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Ask a human before connecting.
+    Ask {
+        pattern: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Never connect.
+    Deny {
+        pattern: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// The project's rules.
+    List {
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SecretCmd {
+    /// Store a secret (value from a hidden prompt or stdin).
+    Set { name: String },
+    Rm { name: String },
+    /// Names only; values never leave agentd.
+    List,
 }
 
 fn parse_name(s: &str) -> Result<WtName, String> {
@@ -292,6 +399,8 @@ fn exit_code_for(e: &anyhow::Error) -> exit::ExitCode {
     }
     match e.downcast_ref::<RpcError>().map(|r| r.code) {
         Some(RpcError::INVALID_PARAMS) => exit::ExitCode::Usage,
+        Some(error_code::APPROVAL_DENIED) => exit::ExitCode::ApprovalDenied,
+        Some(error_code::BUDGET_EXCEEDED) => exit::ExitCode::BudgetExceeded,
         _ => exit::ExitCode::Failure,
     }
 }
@@ -368,6 +477,55 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
                 location,
                 text,
             } => cmd_review::comment(cli.json, &mut c, name, location, &text.join(" ")).await?,
+            ReviewCmd::Pr {
+                name,
+                title,
+                body,
+                draft,
+            } => cmd_review::pr(cli.json, &mut c, name, title.clone(), body.clone(), *draft).await?,
+            ReviewCmd::Merge { resolve, name } => {
+                return cmd_review::merge(cli.json, &mut c, name, *resolve).await;
+            }
+        },
+        Command::Approve(cmd) => match cmd {
+            ApproveCmd::List { all } => cmd_approve::list(cli.json, &mut c, *all).await?,
+            ApproveCmd::Show { id } => cmd_approve::show(cli.json, &mut c, *id).await?,
+            ApproveCmd::Yes { id, note } => cmd_approve::decide(cli.json, &mut c, *id, true, note.clone()).await?,
+            ApproveCmd::No { id, note } => cmd_approve::decide(cli.json, &mut c, *id, false, note.clone()).await?,
+            ApproveCmd::Policy(PolicyCmd::Get) => cmd_approve::policy_get(cli.json, &mut c).await?,
+            ApproveCmd::Policy(PolicyCmd::Set { kind, decision }) => {
+                let kind = ApprovalKind::parse(kind).ok_or_else(|| Usage(format!("unknown kind {kind:?}")))?;
+                let decision =
+                    Decision::parse(decision).ok_or_else(|| Usage(format!("expected allow, ask or deny, not {decision:?}")))?;
+                cmd_approve::policy_set(cli.json, &mut c, kind, decision).await?
+            }
+        },
+        Command::Project(ProjectCmd::Network(cmd)) => {
+            let (decision, pattern, repo) = match cmd {
+                NetworkCmd::Allow { pattern, repo } => (Some(Decision::Allow), Some(pattern), repo),
+                NetworkCmd::Ask { pattern, repo } => (Some(Decision::Ask), Some(pattern), repo),
+                NetworkCmd::Deny { pattern, repo } => (Some(Decision::Deny), Some(pattern), repo),
+                NetworkCmd::List { repo } => (None, None, repo),
+            };
+            let repo = match repo {
+                Some(repo) => std::path::absolute(repo)?,
+                None => std::env::current_dir()?,
+            };
+            match (decision, pattern) {
+                (Some(decision), Some(pattern)) => cmd_project::network_set(cli.json, &mut c, repo, pattern, decision).await?,
+                _ => cmd_project::network_list(cli.json, &mut c, repo).await?,
+            }
+        }
+        Command::Secret(cmd) => match cmd {
+            SecretCmd::Set { name } => {
+                let value = read_credential(name, None)?;
+                if value.is_empty() {
+                    return Err(Usage("no value given".into()).into());
+                }
+                cmd_secret::set(cli.json, &mut c, name, value).await?
+            }
+            SecretCmd::Rm { name } => cmd_secret::rm(cli.json, &mut c, name).await?,
+            SecretCmd::List => cmd_secret::list(cli.json, &mut c).await?,
         },
     }
     Ok(exit::ExitCode::Success)

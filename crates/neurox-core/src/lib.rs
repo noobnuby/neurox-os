@@ -17,4 +17,5 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Version of the agentd API. Bump on any incompatible API change.
 /// 2: worktree, agent and config methods (M1).
 /// 3: sys, snap and review methods; `wt.resume` takes a budget (M2).
-pub const API_VERSION: u32 = 3;
+/// 4: approvals, network rules, secrets, review pr/merge (M3).
+pub const API_VERSION: u32 = 4;

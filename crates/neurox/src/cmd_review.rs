@@ -162,3 +162,48 @@ mod tests {
         assert!(out.ends_with("\n ctx\n"));
     }
 }
+
+// ---- M3 (OWNER: M3 subagent "github"; human-readable output).
+
+/// `review pr`.
+pub async fn pr(
+    json: bool,
+    c: &mut Client,
+    name: &WtName,
+    title: Option<String>,
+    body: Option<String>,
+    draft: bool,
+) -> anyhow::Result<()> {
+    let info = c
+        .call::<neurox_core::api::ReviewPr>(neurox_core::api::ReviewPrParams {
+            name: name.clone(),
+            title,
+            body,
+            draft,
+        })
+        .await?;
+    let _ = json;
+    crate::print_json(&info)
+}
+
+/// `review merge`; exit code 1 when not merged (conflicts).
+pub async fn merge(
+    json: bool,
+    c: &mut Client,
+    name: &WtName,
+    resolve: bool,
+) -> anyhow::Result<neurox_core::exit::ExitCode> {
+    let result = c
+        .call::<neurox_core::api::ReviewMerge>(neurox_core::api::ReviewMergeParams {
+            name: name.clone(),
+            resolve,
+        })
+        .await?;
+    let _ = json;
+    crate::print_json(&result)?;
+    Ok(if result.merged {
+        neurox_core::exit::ExitCode::Success
+    } else {
+        neurox_core::exit::ExitCode::Failure
+    })
+}

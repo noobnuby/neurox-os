@@ -151,16 +151,32 @@ fn split_host_port(authority: &str, default_port: Option<u16>) -> Result<(String
 /// Receives a record for every request.
 pub type NetLogger = Arc<dyn Fn(crate::db::NetRecord) + Send + Sync>;
 
+/// Decides whether a host may be reached: project rules, the allow list and,
+/// for `ask`, a human (ADR 0007). Built by the daemon per worktree.
+pub type NetworkGate = Arc<
+    dyn Fn(String, u16) -> std::pin::Pin<Box<dyn std::future::Future<Output = Decision> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// A gate that only consults a fixed allow list (tests, M1 behaviour).
+pub fn policy_gate(policy: Arc<Policy>) -> NetworkGate {
+    Arc::new(move |host, _port| {
+        let decision = policy.check(&host);
+        Box::pin(async move { decision })
+    })
+}
+
 /// Serves one worktree's proxy socket until the task is aborted.
-pub async fn serve(listener: UnixListener, worktree: String, policy: Arc<Policy>, log: NetLogger) {
+pub async fn serve(listener: UnixListener, worktree: String, gate: NetworkGate, log: NetLogger) {
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
                 let worktree = worktree.clone();
-                let policy = policy.clone();
+                let gate = gate.clone();
                 let log = log.clone();
                 tokio::spawn(async move {
-                    let record = handle(stream, &worktree, &policy).await;
+                    let record = handle(stream, &worktree, &gate).await;
                     log(record);
                 });
             }
@@ -173,7 +189,7 @@ pub async fn serve(listener: UnixListener, worktree: String, policy: Arc<Policy>
 }
 
 /// Handles one client connection and returns what to record.
-pub async fn handle<S>(mut client: S, worktree: &str, policy: &Policy) -> crate::db::NetRecord
+pub async fn handle<S>(mut client: S, worktree: &str, gate: &NetworkGate) -> crate::db::NetRecord
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
@@ -210,7 +226,9 @@ where
     };
     record.host = target.host.clone();
     record.port = target.port;
-    match policy.check(&target.host) {
+    // TODO(M3 subagent "network"): while an `ask` is pending, notice the
+    // client hanging up and record the request as refused (ADR 0007).
+    match gate(target.host.clone(), target.port).await {
         Decision::Deny(reason) => {
             record.reason = reason;
             let _ = respond(&mut client, 403, "Forbidden", &record.reason).await;
@@ -407,8 +425,8 @@ mod tests {
 
     async fn exchange(request: &[u8], policy: &Policy) -> (String, crate::db::NetRecord) {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let policy = policy.clone();
-        let task = tokio::spawn(async move { handle(server, "wt", &policy).await });
+        let gate = policy_gate(Arc::new(policy.clone()));
+        let task = tokio::spawn(async move { handle(server, "wt", &gate).await });
         let _ = client.write_all(request).await;
         let mut response = String::new();
         let _ = client.read_to_string(&mut response).await;

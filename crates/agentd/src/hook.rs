@@ -19,6 +19,8 @@ use tokio::net::UnixStream;
 
 /// How long a hook may wait for agentd before giving up silently.
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// Longer than agentd's own wait for a human (30 min).
+const APPROVAL_TIMEOUT: Duration = Duration::from_secs(31 * 60);
 /// Output lines kept per verify step.
 const TAIL_LINES: usize = 40;
 
@@ -41,6 +43,53 @@ pub enum HookCmd {
     Verify,
     /// Print the system context.
     Context,
+    /// Ask a human for permission; exit 3 when denied (ADR 0007).
+    RequestApproval {
+        /// git_push, pr_create, merge, network, mcp_add, skill_change,
+        /// system_change or budget_raise.
+        #[arg(long)]
+        kind: String,
+        #[arg(long)]
+        summary: String,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Push this worktree's branch after approval; exit 3 when denied.
+    Push {
+        #[arg(long)]
+        reason: String,
+    },
+    /// Push and open a pull request after approval; exit 3 when denied.
+    Pr {
+        #[arg(long)]
+        title: String,
+        #[arg(long)]
+        body: String,
+        #[arg(long)]
+        draft: bool,
+    },
+}
+
+/// Exit code for a failed request: 3 when a human denied it (spec §12).
+fn exit_for(e: &anyhow::Error) -> i32 {
+    match e.downcast_ref::<neurox_core::rpc::RpcError>().map(|r| r.code) {
+        Some(neurox_core::api::error_code::APPROVAL_DENIED) => 3,
+        Some(neurox_core::api::error_code::BUDGET_EXCEEDED) => 4,
+        _ => 1,
+    }
+}
+
+fn report<T: serde::Serialize>(result: anyhow::Result<T>) -> i32 {
+    match result {
+        Ok(value) => {
+            println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+            0
+        }
+        Err(e) => {
+            eprintln!("neurox: {e:#}");
+            exit_for(&e)
+        }
+    }
 }
 
 pub(crate) fn socket_path() -> PathBuf {
@@ -68,9 +117,14 @@ pub(crate) async fn call<M: Method>(params: M::Params) -> anyhow::Result<M::Resu
             response.result.unwrap_or(Value::Null),
         )?)
     };
-    tokio::time::timeout(TIMEOUT, work)
+    // Requests that wait for a human may take as long as agentd lets them.
+    let limit = match M::NAME {
+        "agent.request_approval" | "agent.push" | "agent.pr_create" => APPROVAL_TIMEOUT,
+        _ => TIMEOUT,
+    };
+    tokio::time::timeout(limit, work)
         .await
-        .map_err(|_| anyhow::anyhow!("agentd did not answer within {TIMEOUT:?}"))?
+        .map_err(|_| anyhow::anyhow!("agentd did not answer within {limit:?}"))?
 }
 
 /// Runs a hook; returns the process exit code.
@@ -93,6 +147,35 @@ pub async fn run(cmd: HookCmd) -> i32 {
             0
         }
         HookCmd::Verify => verify().await,
+        HookCmd::RequestApproval {
+            kind,
+            summary,
+            reason,
+        } => {
+            let Some(kind) = neurox_core::api::ApprovalKind::parse(&kind) else {
+                eprintln!("neurox: unknown approval kind {kind:?}");
+                return 2;
+            };
+            let answer = call::<agent_api::RequestApproval>(agent_api::ApprovalRequest {
+                kind,
+                summary,
+                reason,
+                details: None,
+            })
+            .await;
+            match answer {
+                Ok(a) if a.status == neurox_core::api::ApprovalStatus::Approved => report(Ok(a)),
+                Ok(a) => {
+                    eprintln!("neurox: request #{} was {}", a.id, a.status);
+                    3
+                }
+                Err(e) => report::<()>(Err(e)),
+            }
+        }
+        HookCmd::Push { reason } => report(call::<agent_api::Push>(agent_api::PushParams { reason }).await),
+        HookCmd::Pr { title, body, draft } => {
+            report(call::<agent_api::PrCreate>(agent_api::PrCreateParams { title, body, draft }).await)
+        }
         HookCmd::Context => match call::<Context>(()).await {
             Ok(ctx) => {
                 println!("{}", serde_json::to_string_pretty(&ctx).unwrap_or_default());

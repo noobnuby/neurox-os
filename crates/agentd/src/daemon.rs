@@ -58,10 +58,10 @@ pub struct Daemon {
     db: Mutex<Db>,
     pub(crate) human: HumanUser,
     pub(crate) exe: PathBuf,
-    policy: Arc<Policy>,
+    pub(crate) policy: Arc<Policy>,
     net_log: proxy::NetLogger,
     pub(crate) boot_id: String,
-    secrets: SecretStore,
+    pub(crate) secrets: SecretStore,
     proxies: Mutex<HashMap<String, JoinHandle<()>>>,
     monitors: Mutex<HashMap<String, JoinHandle<()>>>,
     /// Agent-socket servers (ADR 0006), one per live worktree.
@@ -72,6 +72,8 @@ pub struct Daemon {
     pub(crate) collector: Arc<crate::collector::Collector>,
     pub(crate) snapshots: crate::snapshot::Snapshots,
     pub(crate) retry: crate::verify::RetryTracker,
+    pub(crate) approvals: crate::approval::Approvals,
+    pub(crate) netrules: crate::netrules::NetRules,
 }
 
 /// Result of running an external command.
@@ -97,6 +99,8 @@ impl Daemon {
             collector: Arc::new(crate::collector::Collector::new(&cfg)),
             snapshots: crate::snapshot::Snapshots::new(&cfg),
             retry: crate::verify::RetryTracker::new(&cfg.db_path()),
+            approvals: crate::approval::Approvals::new(&cfg),
+            netrules: crate::netrules::NetRules::new(&cfg),
             cfg,
             db: Mutex::new(db),
             human,
@@ -424,7 +428,7 @@ impl Daemon {
         let handle = tokio::spawn(proxy::serve(
             listener,
             name.to_string(),
-            self.policy.clone(),
+            self.network_gate(name),
             self.net_log.clone(),
         ));
         self.lock_map(&self.proxies)?.insert(id, handle);

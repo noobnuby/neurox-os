@@ -163,6 +163,8 @@ impl Db {
             crate::collector::SCHEMA,
             crate::snapshot::SCHEMA,
             crate::verify::SCHEMA,
+            crate::approval::SCHEMA,
+            crate::netrules::SCHEMA,
         ] {
             if !schema.is_empty() {
                 conn.execute_batch(schema)?;

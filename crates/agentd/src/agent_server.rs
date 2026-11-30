@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use neurox_core::agent_api::{
-    Checkpoint, CheckpointResult, CommandAck, CommandFinishedNotify, Context, ShellInfo,
+    Checkpoint, CheckpointResult, PrCreate, Push, RequestApproval, CommandAck, CommandFinishedNotify, Context, ShellInfo,
     VerifyOutcome, VerifyReportSubmit, VerifySpecGet, AGENT_SOCKET_NAME,
 };
 use neurox_core::api::{Method, Severity, WtStatus};
@@ -125,6 +125,18 @@ async fn dispatch(daemon: &Arc<Daemon>, name: &WtName, request: Request) -> Resp
                 })
             })
             .and_then(encode),
+        RequestApproval::NAME => match params::<RequestApproval>(p) {
+            Ok(p) => daemon.agent_request_approval(name, p).await.and_then(encode),
+            Err(e) => Err(e),
+        },
+        Push::NAME => match params::<Push>(p) {
+            Ok(p) => daemon.agent_push(name, p.reason).await.and_then(encode),
+            Err(e) => Err(e),
+        },
+        PrCreate::NAME => match params::<PrCreate>(p) {
+            Ok(p) => daemon.agent_pr_create(name, p).await.and_then(encode),
+            Err(e) => Err(e),
+        },
         VerifyReportSubmit::NAME => match params::<VerifyReportSubmit>(p) {
             Ok(p) => verify_report(daemon, name, &p.results)
                 .await

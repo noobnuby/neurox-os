@@ -26,6 +26,7 @@ pub struct Config {
     pub resources: ResourceConfig,
     /// USD per million tokens, keyed by model id prefix (longest match wins).
     pub pricing: BTreeMap<String, Price>,
+    pub github: GitHubConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -33,6 +34,11 @@ pub struct Config {
 pub struct NetworkConfig {
     /// Host names reachable through the proxy: exact names or `*.suffix`.
     pub allow: Vec<String>,
+    /// For hosts neither in a project rule nor the allow list (spec §8
+    /// `ask = "*"`).
+    pub default: neurox_core::api::Decision,
+    /// How long a held connection waits for a human, in seconds.
+    pub ask_timeout_secs: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -57,6 +63,7 @@ impl Default for Config {
             network: NetworkConfig::default(),
             resources: ResourceConfig::default(),
             pricing: default_pricing(),
+            github: GitHubConfig::default(),
         }
     }
 }
@@ -65,6 +72,8 @@ impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
             allow: DEFAULT_ALLOW.iter().map(|s| (*s).to_owned()).collect(),
+            default: neurox_core::api::Decision::Ask,
+            ask_timeout_secs: 300,
         }
     }
 }
@@ -98,6 +107,26 @@ pub const DEFAULT_ALLOW: &[&str] = &[
     "files.pythonhosted.org",
     "cache.nixos.org",
 ];
+
+/// Where pull requests are opened (ADR 0007). Overridable for tests and
+/// GitHub Enterprise.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GitHubConfig {
+    /// Host name in remote URLs, e.g. `github.com`.
+    pub host: String,
+    /// REST API base URL.
+    pub api: String,
+}
+
+impl Default for GitHubConfig {
+    fn default() -> Self {
+        Self {
+            host: "github.com".to_owned(),
+            api: "https://api.github.com".to_owned(),
+        }
+    }
+}
 
 /// Model prices in USD per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
