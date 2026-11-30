@@ -16,6 +16,7 @@ pkgs.testers.runNixOSTest {
       ../../nixos/modules/vm-btrfs.nix
     ];
     neurox.sshKeys = [ keys.snakeOilPublicKey ];
+    neurox.agents.claude.enable = false;
   };
 
   nodes.client = { pkgs, ... }: {
@@ -26,6 +27,7 @@ pkgs.testers.runNixOSTest {
     import json
 
     VERSION = "${version}"
+    API_VERSION = 2
 
     def version_report(machine, user):
         return json.loads(machine.succeed(f"runuser -u {user} -- neurox --version --json"))
@@ -44,8 +46,8 @@ pkgs.testers.runNixOSTest {
     with subtest("neurox --version reaches agentd"):
         out = version_report(server, "neurox")
         assert out["neurox"]["version"] == VERSION, out
-        assert out["agentd"] == {"version": VERSION, "api_version": 1}, out
-        server.succeed(f"runuser -u neurox -- neurox --version | grep -qx 'agentd {VERSION} (api 1)'")
+        assert out["agentd"] == {"version": VERSION, "api_version": API_VERSION}, out
+        server.succeed(f"runuser -u neurox -- neurox --version | grep -x 'agentd {VERSION} (api {API_VERSION})' >/dev/null")
 
     with subtest("users outside the neurox group cannot reach agentd"):
         out = version_report(server, "nobody")

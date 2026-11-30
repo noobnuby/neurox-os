@@ -40,6 +40,7 @@
       checks.${system} = {
         package = neurox;
         vm-m0 = import ./tests/vm/m0.nix { inherit pkgs self; };
+        vm-m1 = import ./tests/vm/m1.nix { inherit pkgs self; };
       };
 
       devShells.${system}.default = pkgs.mkShell {

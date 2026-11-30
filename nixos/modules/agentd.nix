@@ -1,12 +1,22 @@
-# agentd system service (docs/spec.md §6).
+# agentd system service (docs/spec.md §6, ADR 0002, ADR 0004).
 #
-# agentd runs as root because later milestones manage cgroups, namespaces and
-# btrfs subvolumes. Its API socket is reachable only by the `neurox` group,
-# which humans join and agent processes never do (docs/decisions/0002).
+# agentd runs as root: it creates btrfs subvolumes, transient scopes and
+# sandboxes. Its API socket is reachable only by the `neurox` group, which
+# humans join and agent processes never belong to.
 { config, lib, pkgs, ... }:
 
 let
   cfg = config.services.agentd;
+  toml = pkgs.formats.toml { };
+  agentdConfig = toml.generate "agentd.toml" {
+    user = cfg.user;
+    network.allow = cfg.network.allow;
+    resources = {
+      memory = cfg.resources.memory;
+      tasks = cfg.resources.tasks;
+      cpu_quota = cfg.resources.cpuQuota;
+    };
+  };
 in
 {
   options.services.agentd = {
@@ -23,15 +33,67 @@ in
       description = "Group allowed to talk to agentd. Only humans belong here.";
     };
 
+    user = lib.mkOption {
+      type = lib.types.str;
+      description = "The human user; agents and git run with this uid (ADR 0004).";
+    };
+
     logLevel = lib.mkOption {
       type = lib.types.str;
       default = "info";
       description = "`RUST_LOG` filter for agentd.";
     };
+
+    network.allow = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [
+        "api.anthropic.com"
+        "statsig.anthropic.com"
+        "console.anthropic.com"
+        "claude.ai"
+        "github.com"
+        "api.github.com"
+        "codeload.github.com"
+        "*.githubusercontent.com"
+        "gitlab.com"
+        "crates.io"
+        "index.crates.io"
+        "static.crates.io"
+        "registry.npmjs.org"
+        "pypi.org"
+        "files.pythonhosted.org"
+        "cache.nixos.org"
+      ];
+      description = ''
+        Host names worktrees may reach through the proxy: exact names or
+        `*.suffix`. Everything else is refused (the `ask` flow is M3).
+      '';
+    };
+
+    resources = {
+      memory = lib.mkOption {
+        type = lib.types.str;
+        default = "8G";
+        description = "systemd MemoryMax per worktree.";
+      };
+      tasks = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 4096;
+        description = "systemd TasksMax per worktree.";
+      };
+      cpuQuota = lib.mkOption {
+        type = lib.types.str;
+        default = "";
+        example = "400%";
+        description = "systemd CPUQuota per worktree; empty for no limit.";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ cfg.package ];
+    # bwrap and setsid are looked up on the sandbox PATH by the shim.
+    environment.systemPackages = [ cfg.package pkgs.git pkgs.bubblewrap pkgs.util-linux ];
+    environment.etc."neurox/agentd.toml".source = agentdConfig;
 
     users.groups.${cfg.group} = { };
 
@@ -39,22 +101,26 @@ in
       description = "Neurox agentd";
       wantedBy = [ "multi-user.target" ];
       after = [ "local-fs.target" ];
+      restartTriggers = [ agentdConfig ];
       environment.RUST_LOG = cfg.logLevel;
+      # Tools agentd runs: git (as the user), btrfs, bwrap, setsid, systemd-run.
+      path = [ pkgs.git pkgs.btrfs-progs pkgs.bubblewrap pkgs.util-linux config.systemd.package ];
       serviceConfig = {
         Type = "simple";
-        ExecStart = "${cfg.package}/bin/agentd --socket /run/agentd/agentd.sock";
+        ExecStart = "${cfg.package}/bin/agentd --socket /run/agentd/agentd.sock --config /etc/neurox/agentd.toml";
         User = "root";
         Group = cfg.group;
+        StateDirectory = "neurox";
+        StateDirectoryMode = "0755";
         RuntimeDirectory = "agentd";
         RuntimeDirectoryMode = "0750";
-        # Keep the runtime directory across restarts so agent units started
-        # in later milestones survive an agentd restart.
+        # Shim sockets live here; they must survive agentd restarts.
         RuntimeDirectoryPreserve = "yes";
         UMask = "0007";
         Restart = "on-failure";
         RestartSec = "1s";
-        # Agents run in their own transient scopes (M1); stopping agentd must
-        # not kill them.
+        # Agents run in their own transient scopes; stopping agentd only
+        # stops agentd.
         KillMode = "mixed";
       };
     };
