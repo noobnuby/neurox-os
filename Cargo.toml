@@ -13,6 +13,9 @@ neurox-core = { path = "crates/neurox-core" }
 neurox-adapters = { path = "crates/adapters" }
 agentd = { path = "crates/agentd" }
 anyhow = "1"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+getrandom = { version = "0.3", features = ["std"] }
+zeroize = "1"
 clap = { version = "4", features = ["derive", "env"] }
 landlock = "0.4"
 libc = "0.2"
