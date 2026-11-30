@@ -5,11 +5,14 @@
 
 pub mod api;
 pub mod exit;
+pub mod names;
 pub mod paths;
 pub mod rpc;
+pub mod stream;
 
 /// Version of the Neurox software, shared by all crates in the workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Version of the agentd API. Bump on any incompatible API change.
-pub const API_VERSION: u32 = 1;
+/// 2: worktree, agent and config methods (M1).
+pub const API_VERSION: u32 = 2;
