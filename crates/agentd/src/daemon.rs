@@ -197,6 +197,24 @@ impl Daemon {
             })?),
             None => None,
         };
+        // Budgets are checked here, not silently ignored later; a child may
+        // not exceed its parent's budget (docs/spec.md §7).
+        if let Some(budget) = &p.budget {
+            let usd = crate::usage::parse_budget(budget)
+                .map_err(|e| api_err(RpcError::INVALID_PARAMS, e))?;
+            let parent_budget = parent
+                .as_ref()
+                .and_then(|pr| pr.info.budget.as_deref())
+                .and_then(|b| crate::usage::parse_budget(b).ok());
+            if let Some(limit) = parent_budget {
+                if usd > limit {
+                    return Err(api_err(
+                        RpcError::INVALID_PARAMS,
+                        format!("budget ${usd:.2} exceeds the parent's budget ${limit:.2}"),
+                    ));
+                }
+            }
+        }
         let agent = match p.agent {
             Some(agent) => agent,
             None => self.db()?.setting("agent.default")?.value,
