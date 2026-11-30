@@ -898,6 +898,11 @@ impl Daemon {
         let _ = self.git_out(&rec.info.repo, &["worktree", "prune"]).await;
         let _ = std::fs::remove_dir_all(self.state_dir(name));
         let _ = std::fs::remove_dir_all(self.cfg.wt_proxy_dir(&name.id()));
+        // Snapshot files stay (retention, M7); their rows go with the worktree
+        // so a new worktree of the same name starts with an empty list.
+        if let Err(e) = self.snapshots.forget(name) {
+            tracing::warn!(%name, error = %e.message, "forgetting snapshot rows");
+        }
         self.db()?.delete(name, util::now())?;
         Ok(())
     }
