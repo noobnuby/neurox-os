@@ -182,8 +182,48 @@ pub async fn pr(
             draft,
         })
         .await?;
-    let _ = json;
-    crate::print_json(&info)
+    if json {
+        return crate::print_json(&info);
+    }
+    println!("{}", render_pr(&info));
+    Ok(())
+}
+
+/// `opened <url> (#<n>) <branch> → <base>`.
+fn render_pr(info: &neurox_core::api::PrInfo) -> String {
+    format!(
+        "opened {} (#{}) {} → {}",
+        info.url, info.number, info.branch, info.base
+    )
+}
+
+/// `merged <branch> into <base> (<short commit>)` (agentd's message names
+/// the branches), or the conflict list.
+fn render_merge(result: &neurox_core::api::MergeResult, name: &WtName, resolve: bool) -> String {
+    if result.merged {
+        return match &result.commit {
+            Some(commit) => {
+                let short: String = commit.chars().take(7).collect();
+                format!("{} ({short})\n", result.message)
+            }
+            None => format!("{}\n", result.message),
+        };
+    }
+    let mut out = format!("{}\n", result.message);
+    if !result.conflicts.is_empty() {
+        out.push_str("conflicts:\n");
+        for path in &result.conflicts {
+            out.push_str("  ");
+            out.push_str(path);
+            out.push('\n');
+        }
+    }
+    if !resolve {
+        out.push_str(&format!(
+            "hint: `neurox review merge --resolve {name}` asks the agent to resolve them\n"
+        ));
+    }
+    out
 }
 
 /// `review merge`; exit code 1 when not merged (conflicts).
@@ -199,11 +239,71 @@ pub async fn merge(
             resolve,
         })
         .await?;
-    let _ = json;
-    crate::print_json(&result)?;
+    if json {
+        crate::print_json(&result)?;
+    } else {
+        print!("{}", render_merge(&result, name, resolve));
+    }
     Ok(if result.merged {
         neurox_core::exit::ExitCode::Success
     } else {
         neurox_core::exit::ExitCode::Failure
     })
+}
+
+#[cfg(test)]
+mod m3_tests {
+    use super::*;
+    use neurox_core::api::{MergeResult, PrInfo};
+
+    #[test]
+    fn pr_line() {
+        let info = PrInfo {
+            url: "https://github.com/o/r/pull/7".into(),
+            number: 7,
+            branch: "neurox/t".into(),
+            base: "main".into(),
+        };
+        assert_eq!(
+            render_pr(&info),
+            "opened https://github.com/o/r/pull/7 (#7) neurox/t → main"
+        );
+    }
+
+    #[test]
+    fn merged_line() -> Result<(), Box<dyn std::error::Error>> {
+        let name = WtName::parse("t")?;
+        let result = MergeResult {
+            merged: true,
+            commit: Some("0123456789abcdef".into()),
+            conflicts: vec![],
+            message: "merged neurox/t into main".into(),
+        };
+        assert_eq!(
+            render_merge(&result, &name, false),
+            "merged neurox/t into main (0123456)\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conflict_list() -> Result<(), Box<dyn std::error::Error>> {
+        let name = WtName::parse("t")?;
+        let result = MergeResult {
+            merged: false,
+            commit: None,
+            conflicts: vec!["a.txt".into(), "src/b.rs".into()],
+            message: "merging neurox/t into main conflicts in 2 files; nothing was changed".into(),
+        };
+        assert_eq!(
+            render_merge(&result, &name, false),
+            "merging neurox/t into main conflicts in 2 files; nothing was changed\n\
+             conflicts:\n  a.txt\n  src/b.rs\n\
+             hint: `neurox review merge --resolve t` asks the agent to resolve them\n"
+        );
+        let out = render_merge(&result, &name, true);
+        assert!(!out.contains("hint:"), "{out}");
+        assert!(out.ends_with("  src/b.rs\n"), "{out}");
+        Ok(())
+    }
 }
