@@ -13,8 +13,6 @@ pub struct Client<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite> Client<S> {
-    // Only the Unix `connect` builds clients outside tests.
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub fn new(stream: S) -> Self {
         let (reader, writer) = tokio::io::split(stream);
         Self {
@@ -24,7 +22,8 @@ impl<S: AsyncRead + AsyncWrite> Client<S> {
         }
     }
 
-    /// Calls a typed API method and waits for its response.
+    /// Calls a typed API method and waits for its response. API errors are
+    /// returned as [`neurox_core::rpc::RpcError`] inside the `anyhow::Error`.
     pub async fn call<M: Method>(&mut self, params: M::Params) -> anyhow::Result<M::Result> {
         let id = Id::Num(self.next_id);
         self.next_id += 1;
@@ -52,20 +51,13 @@ impl<S: AsyncRead + AsyncWrite> Client<S> {
         let result = response.result.unwrap_or(Value::Null);
         serde_json::from_value(result).with_context(|| format!("decoding {} result", M::NAME))
     }
+
+    /// The raw connection, after an upgrading call such as `wt.attach`.
+    pub fn into_parts(self) -> (BufReader<ReadHalf<S>>, WriteHalf<S>) {
+        (self.reader, self.writer)
+    }
 }
 
-#[cfg(unix)]
 pub async fn connect(path: &std::path::Path) -> std::io::Result<Client<tokio::net::UnixStream>> {
     Ok(Client::new(tokio::net::UnixStream::connect(path).await?))
-}
-
-#[cfg(not(unix))]
-pub async fn connect(path: &std::path::Path) -> std::io::Result<Client<tokio::io::DuplexStream>> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        format!(
-            "unix sockets are not supported on this platform ({})",
-            path.display()
-        ),
-    ))
 }

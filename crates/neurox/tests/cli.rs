@@ -45,3 +45,18 @@ fn unknown_flag_is_a_usage_error() -> TestResult {
     assert_eq!(out.status.code(), Some(2));
     Ok(())
 }
+
+#[test]
+fn commands_exit_5_when_agentd_is_unreachable() -> TestResult {
+    let out = neurox().args(["wt", "list"]).output()?;
+    assert_eq!(out.status.code(), Some(5));
+    assert!(String::from_utf8(out.stderr)?.contains("cannot connect to agentd"));
+    Ok(())
+}
+
+#[test]
+fn invalid_worktree_names_are_usage_errors() -> TestResult {
+    let out = neurox().args(["wt", "stop", "Bad_Name"]).output()?;
+    assert_eq!(out.status.code(), Some(2));
+    Ok(())
+}

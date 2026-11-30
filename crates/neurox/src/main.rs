@@ -1,19 +1,29 @@
 //! `neurox`: command line client for agentd (docs/spec.md §12).
 
 mod client;
+mod format;
+mod terminal;
 
-use std::path::PathBuf;
+use std::io::{IsTerminal, Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::{CommandFactory, Parser};
-use neurox_core::api::{Version, VersionInfo};
+use anyhow::{bail, Context};
+use clap::{CommandFactory, Parser, Subcommand};
+use neurox_core::api::*;
 use neurox_core::exit;
+use neurox_core::names::WtName;
 use neurox_core::paths::{resolve_socket_path, SOCKET_ENV};
+use neurox_core::rpc::RpcError;
+use neurox_core::stream::{self, Frame};
 use serde::Serialize;
+use tokio::net::UnixStream;
 
 /// How long to wait for agentd before reporting it unreachable.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+type Client = client::Client<UnixStream>;
 
 /// Neurox OS command line.
 #[derive(Debug, Parser)]
@@ -30,6 +40,110 @@ struct Cli {
     /// Path of the agentd API socket.
     #[arg(long, global = true, env = SOCKET_ENV)]
     socket: Option<PathBuf>,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Worktrees: isolated environments, one agent each.
+    #[command(subcommand, name = "wt", visible_alias = "worktree")]
+    Wt(WtCmd),
+    /// Agent credentials.
+    #[command(subcommand)]
+    Agent(AgentCmd),
+    /// User settings.
+    #[command(subcommand)]
+    Config(ConfigCmd),
+}
+
+fn parse_name(s: &str) -> Result<WtName, String> {
+    WtName::parse(s).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Subcommand)]
+enum WtCmd {
+    /// Create a worktree and start its agent.
+    Create {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+        /// Initial task for the agent.
+        prompt: Option<String>,
+        /// Agent adapter (default: config `agent.default`).
+        #[arg(long)]
+        agent: Option<String>,
+        /// Git revision to start from (default: parent branch or HEAD).
+        #[arg(long)]
+        from: Option<String>,
+        /// Cost limit, e.g. 5usd (enforced from M2).
+        #[arg(long)]
+        budget: Option<String>,
+        /// Repository (default: current directory).
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// List worktrees.
+    List,
+    /// Attach to the agent's terminal (detach: Ctrl-b d).
+    Attach {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+    },
+    /// Send an instruction without attaching.
+    Send {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+        #[arg(required = true, num_args = 1..)]
+        message: Vec<String>,
+    },
+    /// Show recorded events (and the terminal transcript).
+    Logs {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+        /// Keep printing new output.
+        #[arg(short, long)]
+        follow: bool,
+        /// Include the raw terminal transcript.
+        #[arg(short, long)]
+        transcript: bool,
+    },
+    /// Stop the agent (status `paused`).
+    Stop {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+    },
+    /// Restart a paused or failed agent.
+    Resume {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+    },
+    /// Delete a worktree (a snapshot and the branch are kept).
+    Rm {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+        /// Do not ask for confirmation.
+        #[arg(short, long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum AgentCmd {
+    /// Store a credential for an agent (read from stdin if not a terminal).
+    Login { agent: String },
+    /// Remove an agent's credential.
+    Logout { agent: String },
+    /// List agents and their login state.
+    List,
+}
+
+#[derive(Debug, Subcommand)]
+enum ConfigCmd {
+    /// Show one setting or all of them.
+    Get { key: Option<String> },
+    /// Change a setting.
+    Set { key: String, value: String },
 }
 
 /// Output of `neurox --version`.
@@ -42,19 +156,437 @@ struct VersionReport {
     agentd_error: Option<String>,
 }
 
+/// Failure to reach agentd (exit code 5).
+#[derive(Debug)]
+struct Unavailable(String);
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+/// Wrong usage detected after parsing (exit code 2).
+#[derive(Debug)]
+struct Usage(String);
+
+impl std::fmt::Display for Usage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Usage {}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     if cli.version {
         return print_version(&cli).await;
     }
-    // No command given: show usage.
-    let _ = Cli::command().print_help();
-    exit::ExitCode::Usage.into()
+    let Some(command) = &cli.command else {
+        let _ = Cli::command().print_help();
+        return exit::ExitCode::Usage.into();
+    };
+    match run(&cli, command).await {
+        Ok(code) => code.into(),
+        Err(e) => {
+            eprintln!("neurox: {e:#}");
+            exit_code_for(&e).into()
+        }
+    }
+}
+
+fn exit_code_for(e: &anyhow::Error) -> exit::ExitCode {
+    if e.downcast_ref::<Unavailable>().is_some() {
+        return exit::ExitCode::AgentdUnavailable;
+    }
+    if e.downcast_ref::<Usage>().is_some() {
+        return exit::ExitCode::Usage;
+    }
+    match e.downcast_ref::<RpcError>().map(|r| r.code) {
+        Some(RpcError::INVALID_PARAMS) => exit::ExitCode::Usage,
+        _ => exit::ExitCode::Failure,
+    }
+}
+
+fn socket(cli: &Cli) -> PathBuf {
+    resolve_socket_path(cli.socket.as_deref(), None)
+}
+
+async fn connect(cli: &Cli) -> anyhow::Result<Client> {
+    let path = socket(cli);
+    match tokio::time::timeout(CONNECT_TIMEOUT, client::connect(&path)).await {
+        Ok(Ok(client)) => Ok(client),
+        Ok(Err(e)) => Err(Unavailable(format!(
+            "cannot connect to agentd at {}: {e}",
+            path.display()
+        ))
+        .into()),
+        Err(_) => Err(Unavailable(format!(
+            "timed out connecting to agentd at {}",
+            path.display()
+        ))
+        .into()),
+    }
+}
+
+fn print_json<T: Serialize>(value: &T) -> anyhow::Result<()> {
+    println!("{}", serde_json::to_string(value)?);
+    Ok(())
+}
+
+async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
+    let mut c = connect(cli).await?;
+    match command {
+        Command::Wt(cmd) => wt(cli, &mut c, cmd).await?,
+        Command::Agent(cmd) => agent(cli, &mut c, cmd).await?,
+        Command::Config(cmd) => config(cli, &mut c, cmd).await?,
+    }
+    Ok(exit::ExitCode::Success)
+}
+
+fn print_info(cli: &Cli, info: &WtInfo, verb: &str) -> anyhow::Result<()> {
+    if cli.json {
+        return print_json(info);
+    }
+    println!("{verb} {} ({}) — {}", info.name, info.agent, info.status);
+    println!("  branch  {}", info.branch);
+    println!("  path    {}", info.path.display());
+    if info.status.is_live() {
+        println!(
+            "  attach  neurox wt attach {}   (detach: Ctrl-b d)",
+            info.name
+        );
+    }
+    Ok(())
+}
+
+async fn wt(cli: &Cli, c: &mut Client, cmd: &WtCmd) -> anyhow::Result<()> {
+    match cmd {
+        WtCmd::Create {
+            name,
+            prompt,
+            agent,
+            from,
+            budget,
+            repo,
+        } => {
+            let repo = match repo {
+                Some(repo) => std::path::absolute(repo)?,
+                None => std::env::current_dir()?,
+            };
+            let info = c
+                .call::<WtCreate>(WtCreateParams {
+                    name: name.clone(),
+                    prompt: prompt.clone(),
+                    agent: agent.clone(),
+                    from: from.clone(),
+                    budget: budget.clone(),
+                    repo,
+                })
+                .await?;
+            print_info(cli, &info, "created")?;
+        }
+        WtCmd::List => {
+            let rows = c.call::<WtList>(()).await?;
+            if cli.json {
+                print_json(&rows)?;
+            } else if rows.is_empty() {
+                println!("no worktrees; create one with `neurox wt create <name> [prompt]`");
+            } else {
+                print!("{}", format::wt_table(&rows, now()));
+            }
+        }
+        WtCmd::Attach { name } => {
+            // Takes over the terminal and exits the process itself.
+            let c = connect(cli).await?;
+            attach(c, name).await?;
+        }
+        WtCmd::Send { name, message } => {
+            c.call::<WtSend>(WtSendParams {
+                name: name.clone(),
+                message: message.join(" "),
+            })
+            .await?;
+            if cli.json {
+                print_json(&serde_json::json!({"sent": true}))?;
+            }
+        }
+        WtCmd::Logs {
+            name,
+            follow,
+            transcript,
+        } => logs(cli, c, name, *follow, *transcript).await?,
+        WtCmd::Stop { name } => {
+            let info = c.call::<WtStop>(WtRef { name: name.clone() }).await?;
+            print_info(cli, &info, "stopped")?;
+        }
+        WtCmd::Resume { name } => {
+            let info = c.call::<WtResume>(WtRef { name: name.clone() }).await?;
+            print_info(cli, &info, "resumed")?;
+        }
+        WtCmd::Rm { name, yes } => {
+            if !yes {
+                confirm(&format!(
+                    "Remove worktree {name}? A snapshot and its branch are kept. [y/N] "
+                ))?;
+            }
+            c.call::<WtRm>(WtRef { name: name.clone() }).await?;
+            if cli.json {
+                print_json(&serde_json::json!({"removed": name}))?;
+            } else {
+                println!("removed {name}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Irreversible commands ask first (docs/spec.md §12); `--yes` skips it.
+fn confirm(question: &str) -> anyhow::Result<()> {
+    if !std::io::stdin().is_terminal() {
+        return Err(Usage("refusing to continue without confirmation; pass --yes".into()).into());
+    }
+    eprint!("{question}");
+    std::io::stderr().flush()?;
+    let mut answer = String::new();
+    std::io::stdin().read_line(&mut answer)?;
+    if matches!(answer.trim(), "y" | "Y" | "yes") {
+        Ok(())
+    } else {
+        bail!("cancelled")
+    }
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(0))
+        .unwrap_or(0)
+}
+
+async fn logs(
+    cli: &Cli,
+    c: &mut Client,
+    name: &WtName,
+    follow: bool,
+    transcript: bool,
+) -> anyhow::Result<()> {
+    let mut after_event = 0;
+    let mut offset = 0;
+    loop {
+        let chunk = c
+            .call::<WtLogs>(WtLogsParams {
+                name: name.clone(),
+                after_event,
+                transcript_offset: transcript.then_some(offset),
+            })
+            .await?;
+        if cli.json {
+            print_json(&chunk)?;
+        } else {
+            for event in &chunk.events {
+                println!(
+                    "{}  {:<9} {}",
+                    format::timestamp(event.ts),
+                    event.kind,
+                    event.message
+                );
+            }
+            if let Some(text) = &chunk.transcript {
+                print!("{text}");
+                std::io::stdout().flush()?;
+            }
+        }
+        if let Some(last) = chunk.events.last() {
+            after_event = last.id;
+        }
+        let got_more = chunk.next_offset > offset;
+        offset = chunk.next_offset;
+        if !follow {
+            if got_more && transcript {
+                continue; // drain the whole transcript
+            }
+            return Ok(());
+        }
+        if !got_more {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+}
+
+async fn attach(mut c: Client, name: &WtName) -> anyhow::Result<()> {
+    if !terminal::stdin_is_tty() {
+        return Err(
+            Usage("attach needs a terminal; use `wt send` and `wt logs` instead".into()).into(),
+        );
+    }
+    let (rows, cols) = terminal::size();
+    c.call::<WtAttach>(WtAttachParams {
+        name: name.clone(),
+        rows,
+        cols,
+    })
+    .await?;
+    let (mut reader, mut writer) = c.into_parts();
+    eprint!("[neurox] attached to {name} — detach with Ctrl-b d\r\n");
+    let guard = terminal::RawGuard::enable().context("switching the terminal to raw mode")?;
+
+    // stdin is read on its own thread; it may stay blocked after detach,
+    // so the process exits explicitly below.
+    let (keys_tx, mut keys) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin();
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stdin.read(&mut buf) {
+            if n == 0 || keys_tx.blocking_send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut winch = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
+    let mut detector = terminal::DetachDetector::default();
+    let mut stdout = std::io::stdout();
+    let message = loop {
+        tokio::select! {
+            frame = stream::read_frame(&mut reader) => match frame {
+                Ok(Some(Frame::Data(data))) => {
+                    stdout.write_all(&data)?;
+                    stdout.flush()?;
+                }
+                Ok(Some(Frame::Exit(code))) => break format!("agent exited with code {code}"),
+                Ok(Some(Frame::Resize { .. })) => {}
+                Ok(None) | Err(_) => break "connection closed".to_owned(),
+            },
+            keys = keys.recv() => {
+                let Some(keys) = keys else { break "input closed".to_owned() };
+                let (forward, detach) = detector.feed(&keys);
+                if !forward.is_empty() {
+                    stream::write_frame(&mut writer, &Frame::Data(forward)).await?;
+                }
+                if detach {
+                    break "detached".to_owned();
+                }
+            },
+            _ = winch.recv() => {
+                let (rows, cols) = terminal::size();
+                stream::write_frame(&mut writer, &Frame::Resize { rows, cols }).await?;
+            }
+        }
+    };
+    drop(guard);
+    eprintln!("\r\n[neurox] {message} ({name})");
+    std::process::exit(0);
+}
+
+fn read_credential(agent: &str, notice: Option<&str>) -> anyhow::Result<String> {
+    if terminal::stdin_is_tty() {
+        if let Some(notice) = notice {
+            eprintln!("{notice}");
+        }
+        Ok(terminal::read_hidden(&format!("{agent} credential: "))?)
+    } else {
+        let mut value = String::new();
+        std::io::stdin().read_to_string(&mut value)?;
+        Ok(value.trim().to_owned())
+    }
+}
+
+async fn agent(cli: &Cli, c: &mut Client, cmd: &AgentCmd) -> anyhow::Result<()> {
+    match cmd {
+        AgentCmd::Login { agent } => {
+            let agents = c.call::<AgentList>(()).await?;
+            if !agents.iter().any(|a| &a.name == agent) {
+                return Err(Usage(format!("unknown agent {agent:?}")).into());
+            }
+            let notice = (agent == "claude").then_some(
+                "Paste an Anthropic API key, or an OAuth token created with `claude setup-token`.\n\
+                 If you use a Claude subscription, check that its terms allow this use.",
+            );
+            let credential = read_credential(agent, notice)?;
+            if credential.is_empty() {
+                return Err(Usage("no credential given".into()).into());
+            }
+            let info = c
+                .call::<AgentLogin>(AgentLoginParams {
+                    agent: agent.clone(),
+                    credential: Secret::new(credential),
+                })
+                .await?;
+            if cli.json {
+                print_json(&info)?;
+            } else {
+                println!("logged in: {}", info.name);
+            }
+        }
+        AgentCmd::Logout { agent } => {
+            let info = c
+                .call::<AgentLogout>(AgentRef {
+                    agent: agent.clone(),
+                })
+                .await?;
+            if cli.json {
+                print_json(&info)?;
+            } else {
+                println!("logged out: {}", info.name);
+            }
+        }
+        AgentCmd::List => {
+            let agents = c.call::<AgentList>(()).await?;
+            if cli.json {
+                print_json(&agents)?;
+            } else {
+                println!(
+                    "{:<8} {:<10} {:<8} DESCRIPTION",
+                    "AGENT", "LOGIN", "DEFAULT"
+                );
+                for a in agents {
+                    let login = match (a.needs_login, a.logged_in) {
+                        (false, _) => "-",
+                        (true, true) => "yes",
+                        (true, false) => "no",
+                    };
+                    let default = if a.is_default { "*" } else { "" };
+                    println!(
+                        "{:<8} {:<10} {:<8} {}",
+                        a.name, login, default, a.description
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn config(cli: &Cli, c: &mut Client, cmd: &ConfigCmd) -> anyhow::Result<()> {
+    let entries = match cmd {
+        ConfigCmd::Get { key } => {
+            c.call::<ConfigGet>(ConfigGetParams { key: key.clone() })
+                .await?
+        }
+        ConfigCmd::Set { key, value } => vec![
+            c.call::<ConfigSet>(ConfigSetParams {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .await?,
+        ],
+    };
+    if cli.json {
+        print_json(&entries)?;
+    } else {
+        for e in entries {
+            println!("{} = {}    # {}", e.key, e.value, e.description);
+        }
+    }
+    Ok(())
 }
 
 async fn print_version(cli: &Cli) -> ExitCode {
-    let socket = resolve_socket_path(cli.socket.as_deref(), None);
+    let socket = socket(cli);
     let (agentd, agentd_error) = match query_agentd_version(&socket).await {
         Ok(info) => (Some(info), None),
         Err(e) => (None, Some(format!("{e:#}"))),
@@ -65,12 +597,9 @@ async fn print_version(cli: &Cli) -> ExitCode {
         agentd_error,
     };
     if cli.json {
-        match serde_json::to_string(&report) {
-            Ok(json) => println!("{json}"),
-            Err(e) => {
-                eprintln!("neurox: {e}");
-                return exit::ExitCode::Failure.into();
-            }
+        if let Err(e) = print_json(&report) {
+            eprintln!("neurox: {e}");
+            return exit::ExitCode::Failure.into();
         }
     } else {
         println!(
@@ -84,11 +613,11 @@ async fn print_version(cli: &Cli) -> ExitCode {
         }
     }
     // `--version` describes this binary; an unreachable daemon is reported,
-    // not treated as a failure.
+    // not treated as a failure (ADR 0003).
     exit::ExitCode::Success.into()
 }
 
-async fn query_agentd_version(socket: &std::path::Path) -> anyhow::Result<VersionInfo> {
+async fn query_agentd_version(socket: &Path) -> anyhow::Result<VersionInfo> {
     let work = async {
         let mut client = client::connect(socket)
             .await
@@ -109,13 +638,56 @@ mod tests {
         Cli::command().debug_assert();
     }
 
+    #[test]
+    fn exit_codes_for_errors() {
+        assert_eq!(
+            exit_code_for(&Unavailable("x".into()).into()),
+            exit::ExitCode::AgentdUnavailable
+        );
+        assert_eq!(
+            exit_code_for(&Usage("x".into()).into()),
+            exit::ExitCode::Usage
+        );
+        let rpc = RpcError::new(RpcError::INVALID_PARAMS, "bad");
+        assert_eq!(exit_code_for(&rpc.into()), exit::ExitCode::Usage);
+        let rpc = RpcError::new(error_code::NOT_FOUND, "missing");
+        assert_eq!(exit_code_for(&rpc.into()), exit::ExitCode::Failure);
+    }
+
     #[tokio::test]
     async fn client_talks_to_agentd_server() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cfg = agentd::config::Config {
+            state_dir: dir.path().join("state"),
+            ..Default::default()
+        };
+        let human = agentd::util::HumanUser {
+            name: "test".into(),
+            uid: 0,
+            gid: 0,
+            home: dir.path().to_path_buf(),
+        };
+        let daemon = std::sync::Arc::new(agentd::daemon::Daemon::new(
+            cfg,
+            agentd::db::Db::open_in_memory()?,
+            human,
+            "/bin/false".into(),
+        ));
         let (client_end, server_end) = tokio::io::duplex(4096);
-        let server = tokio::spawn(agentd::server::serve_connection(server_end));
+        let server = tokio::spawn(agentd::server::serve_connection(server_end, daemon));
         let mut client = client::Client::new(client_end);
         assert_eq!(client.call::<Version>(()).await?, VersionInfo::current());
-        assert_eq!(client.call::<Version>(()).await?, VersionInfo::current());
+        let err = client
+            .call::<WtStop>(WtRef {
+                name: WtName::parse("missing")?,
+            })
+            .await
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("expected error"))?;
+        assert_eq!(
+            err.downcast_ref::<RpcError>().map(|e| e.code),
+            Some(error_code::NOT_FOUND)
+        );
         drop(client);
         server.await??;
         Ok(())
