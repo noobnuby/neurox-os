@@ -48,10 +48,12 @@ impl Drop for PendingGuard {
 
 fn denied(a: &Approval) -> RpcError {
     let note = a.note.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
-    RpcError::new(
+    let mut e = RpcError::new(
         error_code::APPROVAL_DENIED,
         format!("request #{} was {}{note}: {}", a.id, a.status, a.summary),
-    )
+    );
+    e.data = Some(serde_json::json!({ "id": a.id }));
+    e
 }
 
 impl Daemon {
@@ -358,12 +360,15 @@ impl Daemon {
             Ok(a) => a,
             Err(e) if e.code == error_code::APPROVAL_DENIED => {
                 // An answer, not a failure: report the final state.
-                let last = self.approvals.list(true)?.into_iter().find(|a| {
-                    a.worktree.as_ref() == Some(name) && a.status != ApprovalStatus::Pending
+                let id = e.data.as_ref().and_then(|d| d["id"].as_i64());
+                let Some(a) = id.and_then(|id| self.approvals.get(id).ok()) else {
+                    return Err(e);
+                };
+                return Ok(ApprovalAnswer {
+                    id: a.id,
+                    status: a.status,
+                    note: a.note,
                 });
-                return last
-                    .map(|a| ApprovalAnswer { id: a.id, status: a.status, note: a.note })
-                    .ok_or(e);
             }
             Err(e) => return Err(e),
         };
