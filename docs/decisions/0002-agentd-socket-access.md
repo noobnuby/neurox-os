@@ -13,9 +13,10 @@ the human using SSH controls everything through it.
 - agentd runs as root (later milestones manage cgroups, namespaces and btrfs)
   with primary group `neurox`, under `UMask=0007`.
 - The socket is `root:neurox`, mode `0660`, inside `/run/agentd` (`0750`).
-- The human user is in `neurox`. Agent processes (M1) run as other,
-  unprivileged users and are never added to it, so they cannot reach the
-  control API. Agents reach agentd only through the per-worktree MCP
+- The human user is in `neurox`. Agent processes (M1) run without that
+  group (supplementary groups are dropped) and the socket is not mounted in
+  their sandbox, so they cannot reach the control API. (Updated by ADR 0004:
+  agents use the human's uid outside their user namespace.) Agents reach agentd only through the per-worktree MCP
   gateway (M5), which exposes a restricted set of tools.
 - agentd refuses to start if another agentd is already listening on the
   socket, and removes a stale socket left by a crash.

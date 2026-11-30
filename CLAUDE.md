@@ -53,6 +53,8 @@ neurox/
 
 ## 개발 환경 메모
 
+- 크레이트는 Linux 전용이다 (PTY, namespace, Landlock). Windows 호스트에서는 Docker로 돌린다:
+  `docker run --rm -v "<repo>:/src" -v neurox-cargo:/usr/local/cargo/registry -v neurox-target:/tmp/target -w /src -e CARGO_TARGET_DIR=/tmp/target rust:1 sh -c 'cargo test --workspace'`
 - Rust 검증: `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
-- Nix 검증 (Linux + KVM 필요): `nix flake check -L` (패키지 빌드와 cargo test, `tests/vm/` 전체 실행), `nix build .#vm`
-- Windows 호스트에서는 `cargo +stable-x86_64-pc-windows-msvc test` 사용 (gnu 툴체인은 dlltool이 없음). Unix 소켓 테스트와 VM 테스트는 Linux에서만 돈다.
+- Nix 검증 (Linux, KVM 권장): `nix flake check -L` (패키지 빌드와 cargo test, `tests/vm/` 전체 실행), `nix build .#vm`
+- flake는 git이 추적하는 파일만 본다. 새 파일은 `git add` 후 Nix를 돌린다.

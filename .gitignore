@@ -3,3 +3,4 @@
 /result-*
 *.qcow2
 .nixos-test-history
+.vm-*.log
