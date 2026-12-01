@@ -6,6 +6,7 @@
 pub mod agent_api;
 pub mod api;
 pub mod exit;
+pub mod mcp;
 pub mod names;
 pub mod paths;
 pub mod rpc;
@@ -19,4 +20,5 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 3: sys, snap and review methods; `wt.resume` takes a budget (M2).
 /// 4: approvals, network rules, secrets, review pr/merge (M3).
 /// 5: project init and dependencies (M4).
-pub const API_VERSION: u32 = 5;
+/// 6: MCP gateway, skills, agent tools for the built-in MCP server (M5).
+pub const API_VERSION: u32 = 6;

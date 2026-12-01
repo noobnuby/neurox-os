@@ -200,6 +200,150 @@ method!(
     VerifyReportSubmit, "agent.verify_report", VerifyReport => VerifyOutcome
 );
 
+// ------------------------------------- tools of the built-in MCP server (M5)
+//
+// `neurox mcp serve` runs inside the sandbox and turns each MCP tool call
+// into one of these requests (docs/decisions/0009). Every call is recorded
+// in the MCP call log by agentd.
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentEventsParams {
+    /// Unix time; default: the last hour.
+    #[serde(default)]
+    pub since: Option<i64>,
+    /// Default 100.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Include events of other worktrees and the whole system (default:
+    /// this worktree and system-wide events only).
+    #[serde(default)]
+    pub all: bool,
+}
+
+/// One process of this worktree (its cgroup).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProcessInfo {
+    pub pid: u32,
+    pub ppid: u32,
+    /// `R`, `S`, `D`, `Z`, ...
+    pub state: String,
+    pub command: String,
+    pub rss_bytes: u64,
+    /// CPU time used so far.
+    pub cpu_seconds: f64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotCreateParams {
+    #[serde(default)]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotRollbackParams {
+    /// Default: the latest snapshot.
+    #[serde(default)]
+    pub snapshot: Option<String>,
+}
+
+/// A child worktree `<self>/<name>` (spec §7: within the parent's budget
+/// and network policy).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildCreateParams {
+    /// Last component only; the full name is `<self>/<name>`.
+    pub name: String,
+    pub prompt: Option<String>,
+    /// Default: the parent's adapter.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// Default: what is left of the parent's budget.
+    #[serde(default)]
+    pub budget: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildStatusParams {
+    /// A child's last component; default: this worktree and all children.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+/// A tool of an external MCP server reachable through the gateway.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayTool {
+    pub server: String,
+    /// The tool as the server defines it; listed to the agent as
+    /// `<server>__<name>` ([`crate::mcp::TOOL_SEPARATOR`]).
+    pub tool: crate::mcp::Tool,
+    /// Policy for this tool: allow, ask or deny. Denied tools are not
+    /// listed.
+    pub decision: crate::api::Decision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GatewayCallParams {
+    pub server: String,
+    pub tool: String,
+    #[serde(default)]
+    pub arguments: Option<serde_json::Value>,
+}
+
+/// Recorded call of a built-in tool (`neurox mcp serve` reports it so that
+/// every call is in the log, spec §9).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltinCallReport {
+    pub tool: String,
+    pub arguments: Option<serde_json::Value>,
+    pub is_error: bool,
+    pub result: String,
+    pub duration_ms: i64,
+}
+
+method!(
+    /// `system_state`: resources, GPU and recent anomalies.
+    SystemState, "agent.system_state", () => crate::api::SystemStatus
+);
+method!(
+    /// `system_events`: events over a period.
+    SystemEventsGet, "agent.system_events", AgentEventsParams => Vec<crate::api::SysEvent>
+);
+method!(
+    /// `processes`: processes of this worktree.
+    Processes, "agent.processes", () => Vec<ProcessInfo>
+);
+method!(
+    /// `snapshot_create`: an explicit checkpoint.
+    SnapshotCreate, "agent.snapshot_create", SnapshotCreateParams => crate::api::SnapshotInfo
+);
+method!(
+    /// Snapshots of this worktree, oldest first.
+    SnapshotList, "agent.snapshot_list", () => Vec<crate::api::SnapshotInfo>
+);
+method!(
+    /// `snapshot_rollback`: restore this worktree's files to a snapshot.
+    SnapshotRollback, "agent.snapshot_rollback", SnapshotRollbackParams => crate::api::SnapshotInfo
+);
+method!(
+    /// `wt_create`: start a child worktree.
+    ChildCreate, "agent.wt_create", ChildCreateParams => crate::api::WtInfo
+);
+method!(
+    /// `wt_status`: this worktree and its children.
+    ChildStatus, "agent.wt_status", ChildStatusParams => Vec<crate::api::WtSummary>
+);
+method!(
+    /// Tools of the project's external MCP servers.
+    GatewayTools, "agent.mcp_tools", () => Vec<GatewayTool>
+);
+method!(
+    /// Call an external tool; `ask` tools wait for approval first.
+    GatewayCall, "agent.mcp_call", GatewayCallParams => crate::mcp::CallToolResult
+);
+method!(
+    /// Record a built-in tool call in the MCP call log.
+    BuiltinCallLog, "agent.mcp_log", BuiltinCallReport => ()
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
