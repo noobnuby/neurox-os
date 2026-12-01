@@ -163,6 +163,10 @@ pub fn base_env(name: &str, home: &Path, hook: &Path) -> Vec<(String, String)> {
         ("TERM".into(), "xterm-256color".into()),
         ("LANG".into(), "C.UTF-8".into()),
         ("NEUROX_WORKTREE".into(), name.into()),
+        // NixOS bash sources /etc/bashrc before ~/.bashrc, and its
+        // set-environment would replace PATH (dropping the profile). The
+        // environment here is complete, so mark it as already set.
+        ("__NIXOS_SET_ENVIRONMENT_DONE".into(), "1".into()),
         ("NO_PROXY".into(), "localhost,127.0.0.1,::1".into()),
         ("no_proxy".into(), "localhost,127.0.0.1,::1".into()),
     ];
@@ -280,5 +284,11 @@ mod tests {
         assert!(env.contains(&("NEUROX_HOOK".into(), "/nix/store/x/bin/agentd".into())));
         assert!(env.contains(&("HTTPS_PROXY".into(), "http://127.0.0.1:3128".into())));
         assert!(env.contains(&("HOME".into(), "/h".into())));
+        assert!(env.contains(&("__NIXOS_SET_ENVIRONMENT_DONE".into(), "1".into())));
+        let path = env
+            .iter()
+            .find(|(k, _)| k == "PATH")
+            .map(|(_, v)| v.as_str());
+        assert!(path.is_some_and(|p| p.starts_with("/run/neurox/profile/bin:")));
     }
 }

@@ -75,6 +75,12 @@ pkgs.testers.runNixOSTest {
         except Exception:
             out = machine.execute(f"runuser -u neurox -- neurox wt logs {wt} --transcript | tail -c 3000 | cat -v")[1]
             print(f"===== transcript of {wt} (tail) =====\n{out}\n===== end =====")
+            diag = machine.execute(
+                "ls -la /var/lib/neurox/profiles/ /var/lib/neurox/profiles/*/bin 2>&1 | head -40; "
+                "head -12 /var/lib/neurox/worktrees/" + wt + "/home/.bashrc 2>&1; "
+                "for p in $(pgrep -x bash); do echo pid $p; tr '\\0' '\\n' < /proc/$p/environ | grep -E '^(PATH|HOME)='; done"
+            )[1]
+            print(f"===== host diagnostics for {wt} =====\n{diag}\n===== end =====")
             raise
 
     start_all()
@@ -116,6 +122,8 @@ pkgs.testers.runNixOSTest {
         neurox(server, "wt create b --repo /home/neurox/p313")
         send(server, "a", "python3 -c 'import sys; print(\"PYV_%d_%d\" % sys.version_info[:2])'")
         send(server, "b", "python3 -c 'import sys; print(\"PYV_%d_%d\" % sys.version_info[:2])'")
+        # Shown in the transcript dump if the check below fails.
+        send(server, "a", "echo \"DIAG PATH=$PATH\"; ls /run/neurox/profile/bin 2>&1 | head -5")
         expect(server, "a", "PYV_3_11")
         expect(server, "b", "PYV_3_13")
         wts = {w["name"]: w for w in json.loads(neurox(server, "wt list --json"))}
