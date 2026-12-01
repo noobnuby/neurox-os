@@ -173,6 +173,14 @@ impl Daemon {
 
     // ------------------------------------------------------------- paths
 
+    /// The `neurox` CLI installed next to agentd (same package); agents run
+    /// `neurox mcp serve` from it (ADR 0009).
+    pub(crate) fn neurox_cli(&self) -> PathBuf {
+        self.exe
+            .parent()
+            .map_or_else(|| PathBuf::from("neurox"), |dir| dir.join("neurox"))
+    }
+
     pub(crate) fn wt_dir(&self, name: &WtName) -> PathBuf {
         self.cfg.worktrees_dir().join(name.id())
     }
@@ -393,10 +401,12 @@ impl Daemon {
             .secrets
             .load(&rec.info.agent)
             .map_err(io_failed("reading credential"))?;
+        let mcp_command = self.neurox_cli();
         let ws = neurox_adapters::Workspace {
             src: &rec.info.path,
             home: &home,
             hook: &self.exe,
+            mcp_command: &mcp_command,
         };
         for file in adapter.home_files(ws, credential.as_ref().map(|c| c.expose())) {
             let path = home.join(&file.path);
@@ -552,6 +562,8 @@ impl Daemon {
         };
         // Dependencies first: the plan mounts the profile (ADR 0008).
         self.prepare_profile(rec).await?;
+        // Skills from the trusted layers, on every start (ADR 0009).
+        self.install_skills(rec, adapter).await;
         let plan = self.sandbox_plan(rec, command);
         let env = self.sandbox_env(rec, adapter)?;
         let socket = self.cfg.shim_socket(&id);

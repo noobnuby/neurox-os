@@ -23,6 +23,7 @@ pub mod sandbox;
 pub mod secrets;
 pub mod server;
 pub mod shim;
+pub mod skills;
 pub mod snapshot;
 pub mod usage;
 pub mod util;
