@@ -622,7 +622,12 @@ mod tests {
         let state: DisplayState =
             serde_json::from_slice(&std::fs::read(f.cfg.dir().join("state.json"))?)?;
         assert_eq!(state.xvfb_pid, Some(pid));
-        let _ = Command::new("kill").arg(pid.to_string()).status();
+        if let Some(p) = i32::try_from(pid)
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process(p, rustix::process::Signal::TERM);
+        }
         Ok(())
     }
 
