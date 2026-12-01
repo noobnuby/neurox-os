@@ -75,6 +75,8 @@ pub struct Daemon {
     pub(crate) approvals: crate::approval::Approvals,
     pub(crate) netrules: crate::netrules::NetRules,
     pub(crate) deps: crate::deps::NixBackend,
+    /// External MCP servers of live worktrees (ADR 0009).
+    pub gateway: crate::gateway::Gateway,
 }
 
 /// Result of running an external command.
@@ -103,6 +105,9 @@ impl Daemon {
             approvals: crate::approval::Approvals::new(&cfg),
             netrules: crate::netrules::NetRules::new(&cfg),
             deps: crate::deps::NixBackend::new(&cfg),
+            gateway: crate::gateway::Gateway::new(Arc::new(
+                crate::gateway::sandbox::SandboxLauncher::new(&cfg, &exe, human.uid, human.gid),
+            )),
             cfg,
             db: Mutex::new(db),
             human,
@@ -393,10 +398,12 @@ impl Daemon {
             .secrets
             .load(&rec.info.agent)
             .map_err(io_failed("reading credential"))?;
+        let mcp_command = self.mcp_command();
         let ws = neurox_adapters::Workspace {
             src: &rec.info.path,
             home: &home,
             hook: &self.exe,
+            mcp_command: &mcp_command,
         };
         for file in adapter.home_files(ws, credential.as_ref().map(|c| c.expose())) {
             let path = home.join(&file.path);
@@ -480,6 +487,7 @@ impl Daemon {
     }
 
     pub(crate) fn stop_tasks(&self, name: &WtName) {
+        self.gateway.stop_worktree(name);
         let id = name.id();
         for map in [&self.proxies, &self.monitors, &self.agent_servers] {
             if let Ok(mut map) = map.lock() {
@@ -552,6 +560,8 @@ impl Daemon {
         };
         // Dependencies first: the plan mounts the profile (ADR 0008).
         self.prepare_profile(rec).await?;
+        // Skills from the trusted layers, on every start (ADR 0009).
+        self.install_skills(rec, adapter).await;
         let plan = self.sandbox_plan(rec, command);
         let env = self.sandbox_env(rec, adapter)?;
         let socket = self.cfg.shim_socket(&id);
@@ -747,6 +757,7 @@ impl Daemon {
                 }
             }
         }
+        self.gateway.stop_worktree(name);
         tracing::info!(%name, ?code, %status, "agent finished");
     }
 

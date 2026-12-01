@@ -655,10 +655,11 @@ mod tests {
                 Decision::Ask,   // pr_create
                 Decision::Ask,   // merge
                 Decision::Allow, // network
-                Decision::Ask,
-                Decision::Ask,
-                Decision::Ask,
-                Decision::Ask,
+                Decision::Ask,   // mcp_add
+                Decision::Ask,   // mcp_call
+                Decision::Ask,   // skill_change
+                Decision::Ask,   // system_change
+                Decision::Ask,   // budget_raise
             ]
         );
         // Persisted for a new instance on the same database.

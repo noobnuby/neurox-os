@@ -17,6 +17,7 @@ let
       ../../nixos/modules/vm-btrfs.nix
     ];
     neurox.agents.claude.enable = false;
+    neurox.agents.codex.enable = false;
     services.agentd.network.default = "deny";
     environment.systemPackages = [ pkgs.git ];
     virtualisation.additionalPaths = pythons;

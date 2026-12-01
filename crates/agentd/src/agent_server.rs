@@ -9,9 +9,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 
 use neurox_core::agent_api::{
-    Checkpoint, CheckpointResult, CommandAck, CommandFinishedNotify, Context, PrCreate, Push,
-    RequestApproval, ShellInfo, VerifyOutcome, VerifyReportSubmit, VerifySpecGet,
-    AGENT_SOCKET_NAME,
+    BuiltinCallLog, Checkpoint, CheckpointResult, ChildCreate, ChildStatus, CommandAck,
+    CommandFinishedNotify, Context, PrCreate, Processes, Push, RequestApproval, ShellInfo,
+    SnapshotCreate, SnapshotList, SnapshotRollback, SystemEventsGet, SystemState, VerifyOutcome,
+    VerifyReportSubmit, VerifySpecGet, AGENT_SOCKET_NAME,
 };
 use neurox_core::api::{Method, Severity, WtStatus};
 use neurox_core::names::WtName;
@@ -146,6 +147,49 @@ async fn dispatch(daemon: &Arc<Daemon>, name: &WtName, request: Request) -> Resp
                 .and_then(encode),
             Err(e) => Err(e),
         },
+        // Built-in MCP tools (ADR 0009).
+        SystemState::NAME => daemon.agent_system_state(name).and_then(encode),
+        SystemEventsGet::NAME => match params::<SystemEventsGet>(p) {
+            Ok(p) => daemon.agent_system_events(name, &p).and_then(encode),
+            Err(e) => Err(e),
+        },
+        Processes::NAME => daemon.agent_processes(name).await.and_then(encode),
+        SnapshotCreate::NAME => match params::<SnapshotCreate>(p) {
+            Ok(p) => daemon
+                .agent_snapshot_create(name, p.reason)
+                .await
+                .and_then(encode),
+            Err(e) => Err(e),
+        },
+        SnapshotList::NAME => daemon.agent_snapshot_list(name).and_then(encode),
+        SnapshotRollback::NAME => match params::<SnapshotRollback>(p) {
+            Ok(p) => daemon
+                .agent_snapshot_rollback(name, p.snapshot)
+                .await
+                .and_then(encode),
+            Err(e) => Err(e),
+        },
+        ChildCreate::NAME => match params::<ChildCreate>(p) {
+            Ok(p) => daemon.agent_wt_create(name, p).await.and_then(encode),
+            Err(e) => Err(e),
+        },
+        ChildStatus::NAME => match params::<ChildStatus>(p) {
+            Ok(p) => daemon.agent_wt_status(name, p).await.and_then(encode),
+            Err(e) => Err(e),
+        },
+        BuiltinCallLog::NAME => match params::<BuiltinCallLog>(p) {
+            Ok(p) => daemon.agent_mcp_log(name, p).and_then(encode),
+            Err(e) => Err(e),
+        },
+        neurox_core::agent_api::GatewayTools::NAME => {
+            daemon.gateway_tools(name).await.and_then(encode)
+        }
+        neurox_core::agent_api::GatewayCall::NAME => {
+            match params::<neurox_core::agent_api::GatewayCall>(p) {
+                Ok(p) => daemon.gateway_call(name, p).await.and_then(encode),
+                Err(e) => Err(e),
+            }
+        }
         other => Err(RpcError::new(
             RpcError::METHOD_NOT_FOUND,
             format!("method not available to agents: {other}"),
@@ -384,6 +428,190 @@ mod tests {
             .downcast_ref::<RpcError>()
             .ok_or("expected an rpc error")?;
         assert_eq!(rpc.code, RpcError::METHOD_NOT_FOUND);
+
+        // mcp_call approvals come only from the gateway (ADR 0009).
+        let err = crate::hook::call::<RequestApproval>(neurox_core::agent_api::ApprovalRequest {
+            kind: neurox_core::api::ApprovalKind::McpCall,
+            summary: "fake.create_thing".into(),
+            reason: "pretend".into(),
+            details: None,
+        })
+        .await
+        .err()
+        .ok_or("expected an error")?;
+        let rpc = err
+            .downcast_ref::<RpcError>()
+            .ok_or("expected an rpc error")?;
+        assert_eq!(rpc.code, RpcError::INVALID_PARAMS);
+        Ok(())
+    }
+
+    /// One request on an explicit socket (no process-wide env var).
+    async fn call_at<M: Method>(
+        socket: &std::path::Path,
+        params: M::Params,
+    ) -> Result<M::Result, Box<dyn std::error::Error>> {
+        let stream = tokio::net::UnixStream::connect(socket).await?;
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut reader = BufReader::new(reader);
+        let request = Request::new(Id::Num(1), M::NAME, serde_json::to_value(params)?);
+        rpc::write_frame(&mut writer, &request).await?;
+        let mut buf = Vec::new();
+        rpc::read_frame(&mut reader, &mut buf).await?;
+        let response: Response = serde_json::from_slice(&buf)?;
+        if let Some(error) = response.error {
+            return Err(error.into());
+        }
+        Ok(serde_json::from_value(
+            response.result.unwrap_or(Value::Null),
+        )?)
+    }
+
+    fn rpc_code(e: &(dyn std::error::Error + 'static)) -> Option<i32> {
+        e.downcast_ref::<RpcError>().map(|r| r.code)
+    }
+
+    #[tokio::test]
+    async fn builtin_tool_methods() -> TestResult {
+        use neurox_core::agent_api::{
+            AgentEventsParams, BuiltinCallReport, ChildCreateParams, ChildStatusParams,
+            SnapshotRollbackParams,
+        };
+        use neurox_core::api::McpCallsParams;
+
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir_all(dir.path().join("state"))?;
+        let daemon = daemon(dir.path())?;
+        let name = WtName::parse("a")?;
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src)?;
+        let mut rec = record(&name, &src);
+        rec.info.budget = Some("1usd".into());
+        daemon.db()?.insert(&rec)?;
+        let mut other = record(&WtName::parse("b")?, &src);
+        other.info.branch = "neurox/b".into();
+        daemon.db()?.insert(&other)?;
+        start(&daemon, &name)?;
+        let socket = daemon.cfg.wt_agent_dir("a").join(AGENT_SOCKET_NAME);
+
+        daemon
+            .collector
+            .record(Some(&name), "oom_kill", Severity::Error, "OOM kill in a")?;
+        daemon.collector.record(
+            Some(&WtName::parse("b")?),
+            "oom_kill",
+            Severity::Error,
+            "OOM kill in b",
+        )?;
+
+        let state = call_at::<SystemState>(&socket, ()).await?;
+        let recent: Vec<_> = state.recent.iter().map(|e| e.message.as_str()).collect();
+        assert_eq!(recent, ["OOM kill in a"]);
+
+        let events = call_at::<SystemEventsGet>(&socket, AgentEventsParams::default()).await?;
+        assert_eq!(events.len(), 1);
+        let all = call_at::<SystemEventsGet>(
+            &socket,
+            AgentEventsParams {
+                all: true,
+                ..Default::default()
+            },
+        )
+        .await?;
+        assert_eq!(all.len(), 2);
+
+        // No scope unit in the test: no processes.
+        assert!(call_at::<Processes>(&socket, ()).await?.is_empty());
+        assert!(call_at::<SnapshotList>(&socket, ()).await?.is_empty());
+        let err = call_at::<SnapshotRollback>(&socket, SnapshotRollbackParams::default())
+            .await
+            .err()
+            .ok_or("expected an error")?;
+        assert_eq!(
+            rpc_code(err.as_ref()),
+            Some(neurox_core::api::error_code::NOT_FOUND)
+        );
+
+        // wt_status: self (and children), never siblings.
+        let status = call_at::<ChildStatus>(&socket, ChildStatusParams::default()).await?;
+        let names: Vec<_> = status.iter().map(|s| s.info.name.to_string()).collect();
+        assert_eq!(names, ["a"]);
+        let err = call_at::<ChildStatus>(
+            &socket,
+            ChildStatusParams {
+                name: Some("nope".into()),
+            },
+        )
+        .await
+        .err()
+        .ok_or("expected an error")?;
+        assert_eq!(
+            rpc_code(err.as_ref()),
+            Some(neurox_core::api::error_code::NOT_FOUND)
+        );
+
+        // wt_create: over the parent's budget, or a nested name, is refused
+        // before anything is created.
+        let err = call_at::<ChildCreate>(
+            &socket,
+            ChildCreateParams {
+                name: "c".into(),
+                prompt: None,
+                agent: None,
+                budget: Some("2usd".into()),
+            },
+        )
+        .await
+        .err()
+        .ok_or("expected an error")?;
+        assert_eq!(rpc_code(err.as_ref()), Some(RpcError::INVALID_PARAMS));
+        let err = call_at::<ChildCreate>(
+            &socket,
+            ChildCreateParams {
+                name: "c/d".into(),
+                prompt: None,
+                agent: None,
+                budget: None,
+            },
+        )
+        .await
+        .err()
+        .ok_or("expected an error")?;
+        assert_eq!(rpc_code(err.as_ref()), Some(RpcError::INVALID_PARAMS));
+
+        // agent.mcp_log lands in the call log, attributed by socket.
+        call_at::<BuiltinCallLog>(
+            &socket,
+            BuiltinCallReport {
+                tool: "system_state".into(),
+                arguments: Some(serde_json::json!({})),
+                is_error: false,
+                result: "{\"cpu_percent\":1}".into(),
+                duration_ms: 4,
+            },
+        )
+        .await?;
+        call_at::<BuiltinCallLog>(
+            &socket,
+            BuiltinCallReport {
+                tool: "snapshot_rollback".into(),
+                arguments: None,
+                is_error: true,
+                result: "no snapshots".into(),
+                duration_ms: 2,
+            },
+        )
+        .await?;
+        let calls = daemon.mcp_calls(&McpCallsParams::default())?;
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].tool, "snapshot_rollback");
+        assert_eq!(calls[0].outcome, "error");
+        assert_eq!(calls[0].error.as_deref(), Some("no snapshots"));
+        assert_eq!(calls[0].arguments, "null");
+        assert_eq!(calls[1].worktree, name);
+        assert_eq!(calls[1].server, neurox_core::mcp::BUILTIN_SERVER);
+        assert_eq!(calls[1].decision, neurox_core::api::Decision::Allow);
+        assert_eq!(calls[1].duration_ms, Some(4));
         Ok(())
     }
 }

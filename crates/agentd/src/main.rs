@@ -48,6 +48,9 @@ enum Cmd {
         #[command(subcommand)]
         kind: agentd::hook::HookCmd,
     },
+    /// Internal: skill files, run as the human user (JSON on stdin/stdout).
+    #[command(hide = true)]
+    Skills,
     /// Internal: applies Landlock and seccomp, then execs the agent.
     #[command(hide = true)]
     SandboxExec {
@@ -109,6 +112,13 @@ fn main() -> ExitCode {
                 .unwrap_or(0);
             ExitCode::from(u8::try_from(code).unwrap_or(1))
         }
+        Some(Cmd::Skills) => match agentd::skills::child_main() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("agentd skills: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
         Some(Cmd::Shim { spec }) => {
             init_tracing();
             report(runtime().and_then(|rt| rt.block_on(agentd::shim::run(&spec))))

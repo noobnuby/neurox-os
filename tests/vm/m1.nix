@@ -20,6 +20,7 @@ pkgs.testers.runNixOSTest {
     ];
     neurox.sshKeys = [ keys.snakeOilPublicKey ];
     neurox.agents.claude.enable = false;
+    neurox.agents.codex.enable = false;
     services.agentd.network.allow = [ "web" ];
     # M1 semantics: a fixed allow list, everything else refused (no ask flow).
     services.agentd.network.default = "deny";

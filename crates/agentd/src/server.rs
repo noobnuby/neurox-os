@@ -178,6 +178,27 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
         ProjectDepsLock::NAME => {
             call::<ProjectDepsLock, _, _>(p, |p| async move { d.deps_lock(&p.repo).await }).await
         }
+        ProjectSkillAdd::NAME => {
+            call::<ProjectSkillAdd, _, _>(
+                p,
+                |p| async move { d.skill_add(&p.repo, &p.source).await },
+            )
+            .await
+        }
+        ProjectSkillRm::NAME => {
+            call::<ProjectSkillRm, _, _>(p, |p| async move { d.skill_rm(&p.repo, &p.name).await })
+                .await
+        }
+        ProjectSkillList::NAME => {
+            call::<ProjectSkillList, _, _>(p, |p| async move { d.skill_list(&p.repo).await }).await
+        }
+        ProjectMcpAdd::NAME => call::<ProjectMcpAdd, _, _>(p, |p| d.mcp_add(p)).await,
+        ProjectMcpRm::NAME => {
+            call::<ProjectMcpRm, _, _>(p, |p| async move { d.mcp_rm(&p.repo, &p.name).await }).await
+        }
+        ProjectMcpList::NAME => {
+            call::<ProjectMcpList, _, _>(p, |p| async move { d.mcp_list(&p.repo).await }).await
+        }
         ReviewMerge::NAME => call::<ReviewMerge, _, _>(p, |p| d.review_merge(p)).await,
         ApproveList::NAME => {
             call::<ApproveList, _, _>(p, |p| async move { d.approve_list(p.all) }).await
@@ -217,6 +238,7 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
             )
             .await
         }
+        McpCalls::NAME => call::<McpCalls, _, _>(p, |p| async move { d.mcp_calls(&p) }).await,
         other => Err(RpcError::new(
             RpcError::METHOD_NOT_FOUND,
             format!("method not found: {other}"),
@@ -328,7 +350,7 @@ mod tests {
             .iter()
             .map(|a| a["name"].clone())
             .collect();
-        assert_eq!(names, [json!("claude"), json!("shell")]);
+        assert_eq!(names, [json!("claude"), json!("codex"), json!("shell")]);
     }
 
     #[tokio::test]
@@ -342,6 +364,38 @@ mod tests {
             .agent_login("claude", &Secret::new("has space"))
             .is_err());
         assert!(!daemon.agent_logout("claude")?.logged_in);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mcp_calls_lists_the_log() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir_all(dir.path().join("state"))?;
+        let daemon = test_daemon(dir.path());
+        let conn = crate::mcplog::open(&daemon.config().db_path())?;
+        crate::mcplog::insert(
+            &conn,
+            &crate::mcplog::NewCall {
+                worktree: neurox_core::names::WtName::parse("a")?,
+                server: "github".into(),
+                tool: "create_pr".into(),
+                arguments: "{}".into(),
+                decision: Decision::Ask,
+                approval_id: Some(3),
+                outcome: "pending".into(),
+            },
+        )?;
+        let frame =
+            r#"{"jsonrpc":"2.0","method":"mcp.calls","params":{"worktree":"a","limit":10},"id":1}"#;
+        let response = match handle_frame(&daemon, frame.as_bytes()).await {
+            Some(Outcome::Reply(r)) => r,
+            _ => return Err("expected a reply".into()),
+        };
+        let calls: Vec<McpCallRecord> =
+            serde_json::from_value(response.result.ok_or("no result")?)?;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].tool, "create_pr");
+        assert_eq!(calls[0].approval_id, Some(3));
         Ok(())
     }
 

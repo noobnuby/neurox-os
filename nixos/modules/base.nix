@@ -23,6 +23,12 @@ in
       default = true;
       description = "Install Claude Code (unfree) for the `claude` adapter.";
     };
+
+    agents.codex.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Install the Codex CLI for the `codex` adapter.";
+    };
   };
 
   config = {
@@ -66,7 +72,9 @@ in
       user = cfg.user;
     };
 
-    environment.systemPackages = lib.optional cfg.agents.claude.enable pkgs.claude-code;
+    environment.systemPackages =
+      lib.optional cfg.agents.claude.enable pkgs.claude-code
+      ++ lib.optional cfg.agents.codex.enable pkgs.codex;
     # Conditional: NixOS tests use a read-only pkgs and disable Claude Code.
     nixpkgs.config = lib.mkIf cfg.agents.claude.enable {
       allowUnfreePredicate = pkg: builtins.elem (lib.getName pkg) [ "claude-code" ];

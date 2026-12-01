@@ -17,6 +17,7 @@ pkgs.testers.runNixOSTest {
     ];
     neurox.sshKeys = [ keys.snakeOilPublicKey ];
     neurox.agents.claude.enable = false;
+    neurox.agents.codex.enable = false;
   };
 
   nodes.client = { pkgs, ... }: {
@@ -27,7 +28,7 @@ pkgs.testers.runNixOSTest {
     import json
 
     VERSION = "${version}"
-    API_VERSION = 5
+    API_VERSION = 6
 
     def version_report(machine, user):
         return json.loads(machine.succeed(f"runuser -u {user} -- neurox --version --json"))

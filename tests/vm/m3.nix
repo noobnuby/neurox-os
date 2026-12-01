@@ -40,6 +40,7 @@ pkgs.testers.runNixOSTest {
       ../../nixos/modules/vm-btrfs.nix
     ];
     neurox.agents.claude.enable = false;
+    neurox.agents.codex.enable = false;
     services.agentd.network.allow = [ ];
     services.agentd.network.default = "ask";
     services.agentd.github = {

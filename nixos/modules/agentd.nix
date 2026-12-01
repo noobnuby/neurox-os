@@ -18,6 +18,8 @@ let
     github = { inherit (cfg.github) host api; };
     nixpkgs = "${cfg.nixpkgs}";
     gcroots_dir = "/nix/var/nix/gcroots/neurox";
+    # System skills layer (ADR 0009), installed by the package.
+    skills_dir = "${cfg.package}/share/neurox/skills/system";
     resources = {
       memory = cfg.resources.memory;
       tasks = cfg.resources.tasks;
@@ -90,6 +92,7 @@ in
         "statsig.anthropic.com"
         "console.anthropic.com"
         "claude.ai"
+        "api.openai.com"
         "github.com"
         "api.github.com"
         "codeload.github.com"

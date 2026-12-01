@@ -282,6 +282,7 @@ fn lock_of(packages: Vec<LockedPackage>) -> Lock {
         backend: "nix".to_owned(),
         source: "nixpkgs/sha256-x".to_owned(),
         packages,
+        mcp: Vec::new(),
     }
 }
 
@@ -518,6 +519,77 @@ async fn realize_then_switch() -> TestResult {
     assert_eq!(
         std::fs::read_link(cur.join("bin/foo"))?,
         store.a.join("bin/foo")
+    );
+    Ok(())
+}
+
+// ------------------------------------------------------- mcp servers (M5)
+
+#[tokio::test]
+async fn mcp_servers_resolve_realize_and_find_their_binary() -> TestResult {
+    use agentd::project::manifest::McpServer;
+    let tmp = tempfile::tempdir()?;
+    let store = tmp.path().join("store");
+    let gh = store.join("ggg-github-mcp-server-1.4.2");
+    write(&gh.join("bin/github-mcp-server"), "x")?;
+    let other = store.join("hhh-mcp-nixos-1.0");
+    write(&other.join("bin/mcp-nixos"), "x")?;
+    let eval = format!(
+        r#"{{"github-mcp-server": {{"status":"ok","version":"1.4.2","out":"{}"}},
+            "mcp-nixos": {{"status":"ok","version":"1.0","out":"{}"}}}}"#,
+        gh.display(),
+        other.display()
+    );
+    let fake = Fake::new(move |program, args| {
+        if program == "nix" && args.iter().any(|a| a == "eval") {
+            return Ok(eval.clone());
+        }
+        Ok(String::new())
+    });
+    let cfg = config(tmp.path());
+    let backend = NixBackend::with_runner(&cfg, fake.clone()).with_store_dir(&store);
+    let server = |p: &str| McpServer {
+        package: p.to_owned(),
+        ..Default::default()
+    };
+    let servers: BTreeMap<String, McpServer> = BTreeMap::from([
+        ("github".to_owned(), server("github-mcp@1.4")),
+        ("nixos".to_owned(), server("mcp-nixos")),
+    ]);
+    let locked = backend.resolve_mcp(&servers).await.map_err(rpc)?;
+    assert_eq!(locked.len(), 2);
+    assert_eq!(locked[0].name, "github");
+    assert_eq!(locked[0].attr, "github-mcp-server");
+    assert_eq!(locked[0].version, "1.4.2");
+    assert_eq!(
+        PathBuf::from(&locked[0].bin),
+        gh.join("bin/github-mcp-server")
+    );
+    assert_eq!(PathBuf::from(&locked[1].bin), other.join("bin/mcp-nixos"));
+    // One evaluation; each store path realised and kept by a GC root.
+    let calls = fake.calls();
+    let evals = calls
+        .iter()
+        .filter(|c| c.1.iter().any(|a| a == "eval"))
+        .count();
+    assert_eq!(evals, 1);
+    assert_eq!(calls.iter().filter(|c| c.0 == "nix-store").count(), 2);
+    assert_eq!(std::fs::read_link(cfg.gcroots_dir.join("mcp-ggg-0"))?, gh);
+    // Realizing a locked entry checks it again.
+    assert!(backend.realize_mcp(&locked[0]).await.is_ok());
+    let mut outside = locked[0].clone();
+    outside.bin = "/bin/sh".to_owned();
+    assert!(backend.realize_mcp(&outside).await.is_err());
+
+    // A version nixpkgs does not have is an error.
+    let wrong = BTreeMap::from([("github".to_owned(), server("github-mcp@2"))]);
+    let Err(e) = backend.resolve_mcp(&wrong).await else {
+        return Err("resolved".into());
+    };
+    assert!(
+        e.message.contains("github-mcp-server is 1.4.2"),
+        "{}",
+        e.message
     );
     Ok(())
 }

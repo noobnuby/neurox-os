@@ -165,6 +165,8 @@ impl Db {
             crate::verify::SCHEMA,
             crate::approval::SCHEMA,
             crate::netrules::SCHEMA,
+            crate::mcplog::SCHEMA,
+            crate::gateway::approved::SCHEMA,
         ] {
             if !schema.is_empty() {
                 conn.execute_batch(schema)?;

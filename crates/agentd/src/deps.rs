@@ -8,6 +8,7 @@
 //! tests can fake them without Nix installed.
 
 pub mod attrs;
+pub mod mcp;
 pub mod profile;
 
 use std::collections::BTreeMap;
@@ -284,6 +285,7 @@ impl NixBackend {
             backend: "nix".to_owned(),
             source,
             packages,
+            mcp: Vec::new(),
         })
     }
 

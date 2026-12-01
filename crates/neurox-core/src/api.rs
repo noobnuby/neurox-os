@@ -562,18 +562,21 @@ pub enum ApprovalKind {
     Merge,
     Network,
     McpAdd,
+    /// A call of an external MCP tool whose policy is `ask` (M5).
+    McpCall,
     SkillChange,
     SystemChange,
     BudgetRaise,
 }
 
 impl ApprovalKind {
-    pub const ALL: [ApprovalKind; 8] = [
+    pub const ALL: [ApprovalKind; 9] = [
         ApprovalKind::GitPush,
         ApprovalKind::PrCreate,
         ApprovalKind::Merge,
         ApprovalKind::Network,
         ApprovalKind::McpAdd,
+        ApprovalKind::McpCall,
         ApprovalKind::SkillChange,
         ApprovalKind::SystemChange,
         ApprovalKind::BudgetRaise,
@@ -586,6 +589,7 @@ impl ApprovalKind {
             ApprovalKind::Merge => "merge",
             ApprovalKind::Network => "network",
             ApprovalKind::McpAdd => "mcp_add",
+            ApprovalKind::McpCall => "mcp_call",
             ApprovalKind::SkillChange => "skill_change",
             ApprovalKind::SystemChange => "system_change",
             ApprovalKind::BudgetRaise => "budget_raise",
@@ -936,6 +940,132 @@ method!(
 method!(
     /// Resolve `[deps]` to exact versions and hashes; writes project.lock.
     ProjectDepsLock, "project.deps_lock", DepsRepoParams => LockInfo
+);
+
+// ------------------------------------------------------- mcp and skills (M5)
+
+/// One `[mcp.<name>]` entry with its lock state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerInfo {
+    pub name: String,
+    /// e.g. `github-mcp@1.4`.
+    pub package: String,
+    /// Secret names injected into this server's process only.
+    pub secrets: Vec<String>,
+    pub allow: Vec<String>,
+    pub ask: Vec<String>,
+    pub deny: Vec<String>,
+    /// `None` when `project.lock` does not cover this entry yet.
+    pub locked: Option<LockedPackage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpAddParams {
+    pub repo: PathBuf,
+    pub name: String,
+    pub package: String,
+    #[serde(default)]
+    pub secrets: Vec<String>,
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub ask: Vec<String>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpRmParams {
+    pub repo: PathBuf,
+    pub name: String,
+}
+
+/// One recorded MCP tool call (spec §9 "모든 호출을 기록한다").
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpCallRecord {
+    pub id: i64,
+    pub ts: i64,
+    pub worktree: WtName,
+    /// [`crate::mcp::BUILTIN_SERVER`] for built-in tools.
+    pub server: String,
+    pub tool: String,
+    /// Arguments, shortened; secret values never appear here.
+    pub arguments: String,
+    /// The policy decision.
+    pub decision: Decision,
+    pub approval_id: Option<i64>,
+    /// `ok`, `error`, `denied` or `pending`.
+    pub outcome: String,
+    pub duration_ms: Option<i64>,
+    /// Result, shortened.
+    pub result: Option<String>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpCallsParams {
+    pub worktree: Option<WtName>,
+    /// Default 200.
+    pub limit: Option<u32>,
+}
+
+/// Where a skill comes from; later layers win on name clashes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillLayer {
+    System,
+    User,
+    Project,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillInfo {
+    pub name: String,
+    pub description: String,
+    pub layer: SkillLayer,
+    /// Directory containing `SKILL.md`.
+    pub path: PathBuf,
+    /// Hidden by a later layer with the same name.
+    pub shadowed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillAddParams {
+    pub repo: PathBuf,
+    /// A directory with a `SKILL.md`, copied into the project's skills.
+    pub source: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillRmParams {
+    pub repo: PathBuf,
+    pub name: String,
+}
+
+method!(
+    /// Add or replace `[mcp.<name>]` and lock its package.
+    ProjectMcpAdd, "project.mcp_add", McpAddParams => Vec<McpServerInfo>
+);
+method!(
+    ProjectMcpRm, "project.mcp_rm", McpRmParams => Vec<McpServerInfo>
+);
+method!(
+    ProjectMcpList, "project.mcp_list", DepsRepoParams => Vec<McpServerInfo>
+);
+method!(
+    /// Copy a skill into the project's local skills directory.
+    ProjectSkillAdd, "project.skill_add", SkillAddParams => Vec<SkillInfo>
+);
+method!(
+    ProjectSkillRm, "project.skill_rm", SkillRmParams => Vec<SkillInfo>
+);
+method!(
+    /// Every skill an agent of this project gets, by layer.
+    ProjectSkillList, "project.skill_list", DepsRepoParams => Vec<SkillInfo>
+);
+method!(
+    /// The MCP call log, newest first.
+    McpCalls, "mcp.calls", McpCallsParams => Vec<McpCallRecord>
 );
 
 #[cfg(test)]

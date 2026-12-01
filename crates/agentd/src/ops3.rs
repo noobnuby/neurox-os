@@ -19,7 +19,7 @@ use crate::proxy::{self, NetworkGate};
 use crate::util::{self, io_failed};
 
 /// How long an agent's request waits for a human.
-const AGENT_WAIT: Duration = Duration::from_secs(30 * 60);
+pub(crate) const AGENT_WAIT: Duration = Duration::from_secs(30 * 60);
 /// Secret used for pushes and pull requests.
 pub const GITHUB_TOKEN: &str = "GITHUB_TOKEN";
 
@@ -120,7 +120,7 @@ impl Daemon {
     }
 
     /// `running` ↔ `waiting_approval` while requests of the worktree pend.
-    fn set_waiting(&self, name: &WtName, waiting: bool) {
+    pub(crate) fn set_waiting(&self, name: &WtName, waiting: bool) {
         let Ok(rec) = self
             .db()
             .and_then(|db| db.get(name).map_err(RpcError::from))
@@ -414,6 +414,14 @@ impl Daemon {
         name: &WtName,
         req: ApprovalRequest,
     ) -> Result<ApprovalAnswer, RpcError> {
+        // `mcp_call` approvals belong to one gateway call and are created by
+        // the gateway only (ADR 0009); an agent cannot open one itself.
+        if req.kind == ApprovalKind::McpCall {
+            return Err(RpcError::new(
+                RpcError::INVALID_PARAMS,
+                "mcp_call approvals are requested by calling the tool itself",
+            ));
+        }
         let new = NewApproval {
             worktree: Some(name.clone()),
             kind: req.kind,
