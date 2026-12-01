@@ -74,7 +74,7 @@ pub fn nix_string(s: &str) -> String {
 }
 
 /// The expression that probes every attribute in one evaluation of
-/// nixpkgs. Each result is `{ status = "ok"; version; outPath; }`,
+/// nixpkgs. Each result is `{ status = "ok"; version; out; }` (not `outPath`: Nix serializes any attribute set with an `outPath` to that string),
 /// `{ status = "missing"; }` or `{ status = "error"; }` (throws, such as
 /// broken or unfree packages and removed aliases, or not a package).
 ///
@@ -98,12 +98,12 @@ pub fn probe_expr(nixpkgs: &Path, attrs_: &[String]) -> String {
             let
               v = {{
                 version = if p ? version then toString p.version else "";
-                outPath = builtins.unsafeDiscardStringContext (toString p.outPath);
+                out = builtins.unsafeDiscardStringContext (toString p.outPath);
               }};
             in builtins.deepSeq v v
           else null);
       in
-      if r.success && r.value != null then {{ status = "ok"; inherit (r.value) version outPath; }}
+      if r.success && r.value != null then {{ status = "ok"; inherit (r.value) version out; }}
       else {{ status = "error"; }};
 in builtins.listToAttrs (map (a: {{ name = a; value = probe a; }}) [ {list} ])"#,
         path = nix_string(&nixpkgs.to_string_lossy()),
@@ -117,7 +117,7 @@ in builtins.listToAttrs (map (a: {{ name = a; value = probe a; }}) [ {list} ])"#
 pub enum Probe {
     Ok {
         version: String,
-        #[serde(rename = "outPath")]
+        #[serde(rename = "out")]
         out_path: String,
     },
     Missing,
@@ -412,7 +412,7 @@ mod tests {
     #[test]
     fn probe_json() -> Result<(), serde_json::Error> {
         let m: BTreeMap<String, Probe> = serde_json::from_str(
-            r#"{"a":{"status":"ok","version":"1.2","outPath":"/nix/store/x-a"},
+            r#"{"a":{"status":"ok","version":"1.2","out":"/nix/store/x-a"},
                 "b":{"status":"missing"},"c":{"status":"error"}}"#,
         )?;
         assert_eq!(

@@ -31,7 +31,8 @@ impl Daemon {
     async fn write_as_user(&self, path: &Path, text: &str) -> Result<(), RpcError> {
         let tmp = path.with_extension("neurox-tmp");
         let dir = path.parent().unwrap_or(Path::new("/"));
-        let mut cmd = tokio::process::Command::new("sh");
+        // Absolute: the agentd service PATH has coreutils but no shell.
+        let mut cmd = tokio::process::Command::new("/bin/sh");
         cmd.arg("-c")
             .arg(r#"cat > "$1" && mv -f "$1" "$2""#)
             .arg("sh")
@@ -298,6 +299,11 @@ impl Daemon {
             }
         };
         let profile = self.deps.realize(&l).await?;
+        // agentd's umask (0007) leaves the farm 0770 root:neurox, but bwrap
+        // runs as the user without supplementary groups and must read it.
+        // It holds only symlinks into the (public) Nix store.
+        open_dirs(&self.cfg.profiles_dir()).map_err(util::io_failed("profile permissions"))?;
+        open_dirs_recursive(&profile).map_err(util::io_failed("profile permissions"))?;
         self.deps.switch(&rec.info.repo, &profile)?;
         if let Some(parent) = link.parent() {
             std::fs::create_dir_all(parent).map_err(util::io_failed("profile links"))?;
@@ -310,6 +316,49 @@ impl Daemon {
         let _ = self
             .db()
             .map(|mut db| db.add_event(&rec.info.name, util::now(), "deps", &message));
+        Ok(())
+    }
+}
+
+/// Makes one directory world-readable and traversable (0755).
+fn open_dirs(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755))
+}
+
+/// 0755 on `dir` and every directory below it; symlinks are not followed.
+fn open_dirs_recursive(dir: &Path) -> std::io::Result<()> {
+    open_dirs(dir)?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            open_dirs_recursive(&entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn profile_dirs_become_readable_without_following_symlinks() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let farm = dir.path().join("farm");
+        std::fs::create_dir_all(farm.join("bin"))?;
+        std::fs::set_permissions(&farm, std::fs::Permissions::from_mode(0o770))?;
+        std::fs::set_permissions(farm.join("bin"), std::fs::Permissions::from_mode(0o770))?;
+        let outside = dir.path().join("outside");
+        std::fs::create_dir(&outside)?;
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o700))?;
+        std::os::unix::fs::symlink(&outside, farm.join("share"))?;
+        open_dirs_recursive(&farm)?;
+        let mode = |p: &Path| std::fs::metadata(p).map(|m| m.permissions().mode() & 0o777);
+        assert_eq!(mode(&farm)?, 0o755);
+        assert_eq!(mode(&farm.join("bin"))?, 0o755);
+        assert_eq!(mode(&outside)?, 0o700, "symlink target must not change");
         Ok(())
     }
 }

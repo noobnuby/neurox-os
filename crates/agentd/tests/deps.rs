@@ -43,13 +43,13 @@ impl Runner for Fake {
 }
 
 const EVAL: &str = r#"{
-  "python311": {"status":"ok","version":"3.11.14","outPath":"/nix/store/aaa-python3-3.11.14"},
-  "python3":   {"status":"ok","version":"3.12.8","outPath":"/nix/store/bbb-python3-3.12.8"},
+  "python311": {"status":"ok","version":"3.11.14","out":"/nix/store/aaa-python3-3.11.14"},
+  "python3":   {"status":"ok","version":"3.12.8","out":"/nix/store/bbb-python3-3.12.8"},
   "python312": {"status":"missing"},
   "python39":  {"status":"missing"},
-  "nodejs_20": {"status":"ok","version":"20.18.1","outPath":"/nix/store/ccc-nodejs-20.18.1"},
-  "nodejs":    {"status":"ok","version":"22.11.0","outPath":"/nix/store/ddd-nodejs-22.11.0"},
-  "rustc":     {"status":"ok","version":"1.83.0","outPath":"/nix/store/eee-rustc-1.83.0"},
+  "nodejs_20": {"status":"ok","version":"20.18.1","out":"/nix/store/ccc-nodejs-20.18.1"},
+  "nodejs":    {"status":"ok","version":"22.11.0","out":"/nix/store/ddd-nodejs-22.11.0"},
+  "rustc":     {"status":"ok","version":"1.83.0","out":"/nix/store/eee-rustc-1.83.0"},
   "broken":    {"status":"error"}
 }"#;
 
