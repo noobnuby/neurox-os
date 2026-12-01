@@ -178,6 +178,13 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
         ProjectDepsLock::NAME => {
             call::<ProjectDepsLock, _, _>(p, |p| async move { d.deps_lock(&p.repo).await }).await
         }
+        ProjectMcpAdd::NAME => call::<ProjectMcpAdd, _, _>(p, |p| d.mcp_add(p)).await,
+        ProjectMcpRm::NAME => {
+            call::<ProjectMcpRm, _, _>(p, |p| async move { d.mcp_rm(&p.repo, &p.name).await }).await
+        }
+        ProjectMcpList::NAME => {
+            call::<ProjectMcpList, _, _>(p, |p| async move { d.mcp_list(&p.repo).await }).await
+        }
         ReviewMerge::NAME => call::<ReviewMerge, _, _>(p, |p| d.review_merge(p)).await,
         ApproveList::NAME => {
             call::<ApproveList, _, _>(p, |p| async move { d.approve_list(p.all) }).await

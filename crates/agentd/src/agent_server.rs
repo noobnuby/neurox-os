@@ -146,6 +146,15 @@ async fn dispatch(daemon: &Arc<Daemon>, name: &WtName, request: Request) -> Resp
                 .and_then(encode),
             Err(e) => Err(e),
         },
+        neurox_core::agent_api::GatewayTools::NAME => {
+            daemon.gateway_tools(name).await.and_then(encode)
+        }
+        neurox_core::agent_api::GatewayCall::NAME => {
+            match params::<neurox_core::agent_api::GatewayCall>(p) {
+                Ok(p) => daemon.gateway_call(name, p).await.and_then(encode),
+                Err(e) => Err(e),
+            }
+        }
         other => Err(RpcError::new(
             RpcError::METHOD_NOT_FOUND,
             format!("method not available to agents: {other}"),

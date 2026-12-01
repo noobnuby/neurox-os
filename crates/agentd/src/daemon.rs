@@ -75,6 +75,8 @@ pub struct Daemon {
     pub(crate) approvals: crate::approval::Approvals,
     pub(crate) netrules: crate::netrules::NetRules,
     pub(crate) deps: crate::deps::NixBackend,
+    /// External MCP servers of live worktrees (ADR 0009).
+    pub gateway: crate::gateway::Gateway,
 }
 
 /// Result of running an external command.
@@ -103,6 +105,9 @@ impl Daemon {
             approvals: crate::approval::Approvals::new(&cfg),
             netrules: crate::netrules::NetRules::new(&cfg),
             deps: crate::deps::NixBackend::new(&cfg),
+            gateway: crate::gateway::Gateway::new(Arc::new(
+                crate::gateway::sandbox::SandboxLauncher::new(&cfg, &exe, human.uid, human.gid),
+            )),
             cfg,
             db: Mutex::new(db),
             human,
@@ -480,6 +485,7 @@ impl Daemon {
     }
 
     pub(crate) fn stop_tasks(&self, name: &WtName) {
+        self.gateway.stop_worktree(name);
         let id = name.id();
         for map in [&self.proxies, &self.monitors, &self.agent_servers] {
             if let Ok(mut map) = map.lock() {
@@ -747,6 +753,7 @@ impl Daemon {
                 }
             }
         }
+        self.gateway.stop_worktree(name);
         tracing::info!(%name, ?code, %status, "agent finished");
     }
 
