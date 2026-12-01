@@ -13,11 +13,7 @@ pub struct Shell;
 /// The bash hook. `history 1` gives the number and text of the last
 /// command; the number keeps an empty Enter from re-reporting it.
 pub const BASHRC: &str = r#"# Neurox shell hook (docs/decisions/0006).
-# NixOS /etc/bashrc runs set-environment, which replaces PATH and would drop
-# the dependency profile (/run/neurox/profile/bin, ADR 0008): keep ours.
-__neurox_path=$PATH
 [ -f /etc/bashrc ] && . /etc/bashrc
-PATH=$__neurox_path
 HISTFILE="$HOME/.bash_history"
 # Every command must reach history, even repeats (retry limit).
 HISTCONTROL=
@@ -85,9 +81,6 @@ mod tests {
         assert!(BASHRC.contains("PROMPT_COMMAND=__neurox_prompt"));
         assert!(BASHRC.contains("hook shell --exit-code \"$rc\""));
         assert!(BASHRC.contains("HISTCONTROL=\n"));
-        let source = BASHRC.find(". /etc/bashrc").unwrap_or(usize::MAX);
-        let restore = BASHRC.find("PATH=$__neurox_path").unwrap_or(0);
-        assert!(source < restore, "PATH must be restored after /etc/bashrc");
         let ws = Workspace {
             src: Path::new("/w/src"),
             home: Path::new("/w/home"),
