@@ -12,6 +12,23 @@ let
     #!${pkgs.python3}/bin/python3
     ${builtins.readFile ./fake-agent.py}
   '';
+
+  # A nixpkgs for agentd that also has `fake-mcp` (version 1.0), so the
+  # external server is resolved, locked and realized like any package. The
+  # VM evaluates the same expression, so the store path is the same.
+  fakeNixpkgs = builtins.toFile "fake-nixpkgs.nix" ''
+    args:
+    let pkgs = import ${pkgs.path} args; in
+    pkgs // {
+      fake-mcp = (pkgs.writeTextFile {
+        name = "fake-mcp-1.0";
+        executable = true;
+        destination = "/bin/fake-mcp";
+        text = "#!''${pkgs.python3}/bin/python3\n" + builtins.readFile ${./fake-mcp.py};
+      }) // { version = "1.0"; };
+    }
+  '';
+  fakeMcp = (import fakeNixpkgs { system = "x86_64-linux"; config = { }; overlays = [ ]; }).fake-mcp;
 in
 pkgs.testers.runNixOSTest {
   name = "neurox-m5";
@@ -24,6 +41,9 @@ pkgs.testers.runNixOSTest {
     neurox.agents.claude.enable = false;
     neurox.agents.codex.enable = false;
     environment.systemPackages = [ (fakeAgent "claude") (fakeAgent "codex") pkgs.jq ];
+    services.agentd.nixpkgs = fakeNixpkgs;
+    # Offline VM: everything the gateway resolves must already be there.
+    virtualisation.additionalPaths = [ fakeMcp pkgs.path ];
     virtualisation.memorySize = 2048;
     virtualisation.diskSize = 4096;
   };
@@ -101,6 +121,83 @@ pkgs.testers.runNixOSTest {
         expect("skilled", "STATE_OK_CLAUDE")
         server.succeed("grep -q 'make deploy' /var/lib/neurox/worktrees/skilled/home/.claude/skills/deploy-notes/SKILL.md")
 
-    # @GATEWAY@
+    def pending(kind, timeout=120):
+        server.wait_until_succeeds(
+            f"runuser -u neurox -- neurox approve list --json | grep '\"kind\":\"{kind}\"' >/dev/null",
+            timeout=timeout,
+        )
+        return [a for a in json.loads(neurox("approve list --json")) if a["kind"] == kind][0]
+
+    SECRET = "fake-secret-value-4711"
+
+    with subtest("external server: added by the human, locked, secret stored"):
+        server.succeed(f"echo {SECRET} | runuser -u neurox -- neurox secret set FAKE_TOKEN")
+        neurox(
+            "project mcp add fake fake-mcp@1.0 --secret FAKE_TOKEN"
+            " --allow 'read_*' --allow 'count_*' --ask 'create_*' --deny 'drop_*'"
+            " --repo /home/neurox/proj"
+        )
+        servers = {s["name"]: s for s in json.loads(neurox("project mcp list --json --repo /home/neurox/proj"))}
+        assert servers["fake"]["locked"]["store_path"] == "${fakeMcp}", servers
+        server.succeed("grep -q '\\[\\[mcp\\]\\]' /home/neurox/proj/project.lock")
+        git("git add -A && git -c user.email=t@t -c user.name=t commit -qm mcp")
+
+    with subtest("gateway: tools by policy; allow runs, secret reaches only the server"):
+        neurox("wt create gw --agent claude --repo /home/neurox/proj")
+        expect("gw", "STATE_OK_CLAUDE")
+        send("gw", "call fake__read_note {}")
+        expect("gw", 'RESULT:fake__read_note:{"note": "hello", "token_present": true}')
+        tools_line = server.succeed("runuser -u neurox -- neurox wt logs gw --transcript | grep -a TOOLS_CLAUDE | tail -1")
+        assert "fake__read_note" in tools_line and "fake__create_thing" in tools_line, tools_line
+        assert "fake__drop_all" not in tools_line, tools_line
+        # Not in the agent's environment or files.
+        agent_pid = server.succeed("pgrep -n -f 'bin/claude'").strip()
+        server.fail(f"tr '\\0' '\\n' < /proc/{agent_pid}/environ | grep -q {SECRET}")
+        server.fail(f"grep -r -q {SECRET} /var/lib/neurox/worktrees/gw")
+        server.fail(f"grep -q {SECRET} /var/lib/neurox/agentd.db")
+
+    with subtest("gateway: an ask tool runs only after approval; deny never runs"):
+        send("gw", 'call fake__create_thing {"title": "x"}')
+        req = pending("mcp_call")
+        assert "fake.create_thing" in req["summary"], req
+        assert "FAKE_TOKEN" in req["permissions"], req
+        log = calls("gw")
+        assert any(c["tool"] == "create_thing" and c["outcome"] == "pending" for c in log), log
+        server.fail("runuser -u neurox -- neurox wt logs gw --transcript | grep -a 'RESULT:fake__create_thing'")
+        neurox(f"approve yes {req['id']}")
+        expect("gw", 'RESULT:fake__create_thing:{"created": 1}')
+
+        send("gw", 'call fake__create_thing {"title": "y"}')
+        req = pending("mcp_call")
+        neurox(f"approve no {req['id']} --note 'not now'")
+        expect("gw", "ERROR:fake__create_thing")
+        send("gw", "call fake__count_created {}")
+        expect("gw", 'RESULT:fake__count_created:{"created": 1}')
+
+        send("gw", "call fake__drop_all {}")
+        expect("gw", "ERROR:fake__drop_all")
+
+    with subtest("every call is logged, built-in and external"):
+        log = calls("gw")
+        seen = {(c["server"], c["tool"], c["outcome"]) for c in log}
+        for row in [
+            ("neurox", "system_state", "ok"),
+            ("neurox", "snapshot_create", "ok"),
+            ("fake", "read_note", "ok"),
+            ("fake", "create_thing", "ok"),
+            ("fake", "create_thing", "denied"),
+            ("fake", "count_created", "ok"),
+            ("fake", "drop_all", "denied"),
+        ]:
+            assert row in seen, (row, log)
+        approved = [c for c in log if c["tool"] == "create_thing" and c["outcome"] == "ok"][0]
+        assert approved["decision"] == "ask" and approved["approval_id"], approved
+        assert all(SECRET not in json.dumps(c) for c in log), log
+
+    with subtest("wt_create from an agent starts a child worktree"):
+        send("gw", 'call wt_create {"name": "kid", "prompt": "help"}')
+        expect("gw", "RESULT:wt_create:")
+        names = [w["name"] for w in json.loads(neurox("wt list --json"))]
+        assert "gw/kid" in names, names
   '';
 }
