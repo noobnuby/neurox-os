@@ -83,3 +83,74 @@
   calls.
 - Control API: `screen.capture {name} → {png_base64, width, height}`,
   `screen.view {name, control} → stream` (like `wt.attach`).
+
+## Decisions in implementation (part A: inside the sandbox)
+
+- **No `display` bundle alias** (**스펙과 다름** from the design above). A
+  lock has one package per `[deps]` entry (`project.lock`, `lock::covers`),
+  and an alias expanding to several packages would change the lock format.
+  The GUI tools instead name the plain nixpkgs packages they need, one
+  `[deps]` entry each:
+  - `xvfb = "*"`: required for every GUI tool (`Xvfb` is also accepted as
+    the name).
+  - `chromium = "*"`: `browser_*` (`chrome` is also accepted).
+  - `dejavu_fonts = "*"` (or any font package): readable text on screen;
+    the accessibility tree works without fonts.
+  - `dbus = "*"`, `at-spi2-core = "*"`: the session and accessibility buses
+    for desktop apps (`app_tree`). Without them the display still starts,
+    with a warning.
+
+  A missing program is a tool error naming the entry to add.
+- **Display**: `neurox mcp serve` starts `Xvfb :0 -screen 0 1280x800x24
+  -nolisten tcp -ac` in its own process group (`process_group(0)`, no
+  `unsafe`), output to `~/.neurox/display/xvfb.log`, and records pids in
+  `~/.neurox/display/state.json` (under a `flock`). A server answering on
+  `/tmp/.X11-unix/X0` is reused; recorded pids are trusted only if
+  `/proc/<pid>` is alive and its command line names the program (pids of
+  an earlier sandbox are reused in a new pid namespace). Xvfb's pid is
+  reported with `agent.display_started` once per MCP server process (again
+  if it changes).
+- **D-Bus**: our own bus config (`~/.neurox/display/session.conf`) because
+  nixpkgs' dbus reads `session.conf` from `/etc`, which the sandbox may
+  lack. It listens on `~/.neurox/display/bus` only, and lists the
+  profile's `share/dbus-1/services` so services are activatable.
+- **AT-SPI**: `at-spi-bus-launcher --launch-immediately`. Profiles merge
+  only `bin lib include share etc`, not `libexec`, so the launcher is found
+  through the `Exec=` line of the profile's `org.a11y.Bus` D-Bus service
+  file. Its own a11y bus uses `/run/current-system/sw/bin/dbus-daemon`
+  (nixpkgs build flag).
+- **Fonts**: `~/.neurox/display/fonts.conf` lists the `share/fonts` of the
+  profiles in `PATH` and includes `/etc/fonts/fonts.conf` if present;
+  programs on the display get `FONTCONFIG_FILE`.
+- **Browser**: always headed on Xvfb (no headless fallback), so
+  `screen_capture` and `neurox screen` show it. Flags:
+  `--remote-debugging-address=127.0.0.1 --remote-debugging-port=9222
+  --user-data-dir=~/.neurox/browser --no-sandbox
+  --proxy-server=http://127.0.0.1:3128 --force-renderer-accessibility
+  --no-first-run --no-default-browser-check --disable-gpu
+  --disable-dev-shm-usage --password-store=basic`. Stale `Singleton*` lock
+  files are removed before a launch (only when nothing answers on the
+  port). Loopback hosts bypass the proxy (Chromium's default), so servers
+  of the worktree are reachable.
+- **CDP**: one WebSocket per page target (`tokio-tungstenite` without TLS
+  features), `/json/version`, `/json/list`, `PUT /json/new` over a small
+  HTTP/1.1 client. No `--remote-allow-origins`, so web pages cannot open
+  the DevTools socket themselves.
+- **Tools**: `browser_open {url, new_tab?, tab?}`, `browser_snapshot
+  {tab?}`, `browser_act {ref?, action, text?, tab?}` (`press` works without
+  a ref, on the focused element), `browser_tabs {}`, `screen_capture {}`.
+  `type` replaces the field's content. After an action, a navigation that
+  starts within 500 ms is waited for (load event, 30 s), and the new
+  snapshot is returned. Snapshots keep role, name, value, `checked
+  pressed expanded selected` (also when false), `focused disabled required
+  readonly invalid modal` (when true), `level url hasPopup`; they drop
+  ignored nodes, nameless `generic/none/presentation`, inline text boxes
+  and text repeating its parent's name, and stop at 1500 nodes
+  (`truncated`).
+- **Screen**: the capture code is the crate `neurox-screen`
+  (`capture_png(socket)`), shared with agentd (`neurox screen capture`).
+  The call log records `[image image/png, N bytes base64]`, not the pixels.
+- **보안 경계 변경**: Chromium's own sandbox is off (`--no-sandbox`); the
+  worktree sandbox is the boundary. The DevTools port and the X server are
+  reachable only inside the worktree's network namespace and `/tmp`; Xvfb
+  runs with `-ac` (no X authorization) for the same reason.

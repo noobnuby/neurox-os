@@ -103,6 +103,9 @@ pub fn candidates(name: &str, request: &str) -> Vec<String> {
             }
             out.push("jdk".to_owned());
         }
+        // The program is `Xvfb`; the package is `xvfb` (ADR 0010).
+        "Xvfb" => out.push("xvfb".to_owned()),
+        "chrome" => out.push("chromium".to_owned()),
         _ => out.push(name.to_owned()),
     }
     let mut seen = std::collections::HashSet::new();
@@ -142,6 +145,19 @@ mod tests {
         assert_eq!(c("rust", "1.83"), ["rustc"]);
         assert_eq!(c("rustc", "1.83"), ["rustc"]);
         assert_eq!(c("cargo", "*"), ["cargo"]);
+    }
+
+    /// The `[deps]` entries the GUI tools name (ADR 0010): one nixpkgs
+    /// package each, top-level attributes of nixos-26.05.
+    #[test]
+    fn display_and_browser_packages() {
+        assert_eq!(c("xvfb", "*"), ["xvfb"]);
+        assert_eq!(c("Xvfb", "*"), ["xvfb"]);
+        assert_eq!(c("dbus", "*"), ["dbus"]);
+        assert_eq!(c("at-spi2-core", "*"), ["at-spi2-core"]);
+        assert_eq!(c("dejavu_fonts", "*"), ["dejavu_fonts"]);
+        assert_eq!(c("chromium", "*"), ["chromium"]);
+        assert_eq!(c("chrome", "*"), ["chromium"]);
     }
 
     #[test]
