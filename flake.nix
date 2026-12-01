@@ -43,6 +43,7 @@
         vm-m1 = import ./tests/vm/m1.nix { inherit pkgs self; };
         vm-m2 = import ./tests/vm/m2.nix { inherit pkgs self; };
         vm-m3 = import ./tests/vm/m3.nix { inherit pkgs self; };
+        vm-m4 = import ./tests/vm/m4.nix { inherit pkgs self; };
       };
 
       devShells.${system}.default = pkgs.mkShell {

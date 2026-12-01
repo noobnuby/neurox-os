@@ -27,6 +27,11 @@ pub struct Config {
     /// USD per million tokens, keyed by model id prefix (longest match wins).
     pub pricing: BTreeMap<String, Price>,
     pub github: GitHubConfig,
+    /// nixpkgs source used to resolve `[deps]` (ADR 0008); the NixOS module
+    /// sets it to the system's own nixpkgs.
+    pub nixpkgs: PathBuf,
+    /// Where GC roots for project profiles go.
+    pub gcroots_dir: PathBuf,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -64,6 +69,8 @@ impl Default for Config {
             resources: ResourceConfig::default(),
             pricing: default_pricing(),
             github: GitHubConfig::default(),
+            nixpkgs: PathBuf::from("/run/current-system/nixpkgs"),
+            gcroots_dir: PathBuf::from("/nix/var/nix/gcroots/neurox"),
         }
     }
 }
@@ -225,6 +232,10 @@ impl Config {
     }
     pub fn worktrees_dir(&self) -> PathBuf {
         self.state_dir.join("worktrees")
+    }
+    /// Project profiles (ADR 0008).
+    pub fn profiles_dir(&self) -> PathBuf {
+        self.state_dir.join("profiles")
     }
     pub fn snapshots_dir(&self) -> PathBuf {
         self.state_dir.join("snapshots")

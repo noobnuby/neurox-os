@@ -117,15 +117,14 @@ async fn dispatch(daemon: &Arc<Daemon>, name: &WtName, request: Request) -> Resp
                 .and_then(encode),
             Err(e) => Err(e),
         },
-        VerifySpecGet::NAME => daemon
+        // From the trusted copy at the base commit (ADR 0008).
+        VerifySpecGet::NAME => match daemon
             .db()
             .and_then(|db| db.get(name).map_err(RpcError::from))
-            .and_then(|rec| {
-                crate::verify::read_spec(&rec.info.path).map_err(|e| {
-                    RpcError::new(RpcError::INVALID_PARAMS, format!("project.toml: {e}"))
-                })
-            })
-            .and_then(encode),
+        {
+            Ok(rec) => daemon.verify_spec(&rec).await.and_then(encode),
+            Err(e) => Err(e),
+        },
         RequestApproval::NAME => match params::<RequestApproval>(p) {
             Ok(p) => daemon
                 .agent_request_approval(name, p)
