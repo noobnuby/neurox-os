@@ -105,6 +105,8 @@ pub const DEFAULT_ALLOW: &[&str] = &[
     "statsig.anthropic.com",
     "console.anthropic.com",
     "claude.ai",
+    // Codex CLI (ADR 0009).
+    "api.openai.com",
     "github.com",
     "api.github.com",
     "codeload.github.com",

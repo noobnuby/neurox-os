@@ -1,4 +1,5 @@
-# Builds the Cargo workspace: installs `agentd` and `neurox`.
+# Builds the Cargo workspace: installs `agentd` and `neurox`, and the system
+# skills at share/neurox/skills/system.
 { lib, rustPlatform, git }:
 
 let
@@ -14,8 +15,16 @@ rustPlatform.buildRustPackage {
       (root + "/Cargo.toml")
       (root + "/Cargo.lock")
       (root + "/crates")
+      # System skills (ADR 0009); the agentd tests also check them.
+      (root + "/skills")
     ];
   };
+
+  # agentd finds them at <exe>/../share/neurox/skills/system.
+  postInstall = ''
+    mkdir -p $out/share/neurox/skills
+    cp -r skills/system $out/share/neurox/skills/system
+  '';
 
   cargoLock.lockFile = root + "/Cargo.lock";
 
