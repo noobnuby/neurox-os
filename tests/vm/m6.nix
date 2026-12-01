@@ -136,7 +136,7 @@ pkgs.testers.runNixOSTest {
         server.succeed("runuser -u neurox -- sh -c 'neurox screen view w1 --json > /tmp/view.json 2>/tmp/view.err &'")
         server.wait_until_succeeds("grep -q port /tmp/view.json", timeout=120)
         port = json.loads(server.succeed("cat /tmp/view.json"))["port"]
-        server.wait_until_succeeds(f"printf '' | timeout 5 nc 127.0.0.1 {port} | head -c 12 | grep -q '^RFB '", timeout=60)
+        server.wait_until_succeeds(f"timeout 5 nc 127.0.0.1 {port} </dev/null | head -c 12 | grep -q '^RFB '", timeout=60)
         server.succeed("pkill -f 'neurox screen view' || true")
   '';
 }
