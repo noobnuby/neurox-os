@@ -100,3 +100,59 @@ the agents' own prompts are turned off.
   approval-gated (spec §9, §11): agents propose through `request_approval`
   (`skill_change`, `mcp_add`); `neurox project skill|mcp add|rm|list` run by
   the human edit project.toml directly (the human's command is the approval).
+
+## Decisions in implementation (part C)
+
+- **File work as the human user.** The user layer, the project directory and
+  the agent home are controlled by the user or the agent, so agentd (root)
+  does not read or write them itself: it runs `agentd skills` (hidden
+  subcommand, JSON on stdin/stdout) with the human's uid/gid for listing,
+  installing, adding and removing skills. Symbolic links inside skills are
+  skipped, never followed; a symlink planted where the skills go is replaced.
+- **Install on every start.** Skills are copied in `start_agent`, so create
+  and resume both refresh them. The skills directory of the agent's layout is
+  rebuilt (new directory, then rename), so skills an agent put there itself
+  disappear on the next start: changing skills goes through approval
+  (`skill_change`). An install failure is recorded as a `skills` event and
+  logged; the agent still starts (**스펙 공백**).
+- **Project layer.** For worktrees it is read with `git ls-tree`/`git
+  cat-file` at the base commit (trusted copy, like ADR 0008); the agent's
+  checkout is never used. `[skills] local` (default `.agents/skills`) must be
+  a relative path inside the repository. The human's commands
+  (`neurox project skill add|rm|list`) work on the working tree of the
+  human's repository, so a new project skill reaches worktrees once it is
+  committed (the list output says so).
+- **`[skills] include`** selects `system` and `user` (default both);
+  `project` is accepted, and the project layer is always used when the local
+  directory exists (spec §8 lists `include = ["system", "user"]` next to
+  `local`). Unknown layer names are an error.
+- **Validation.** `name`: 1–64 of `[a-z0-9-]`, no leading/trailing or double
+  hyphen, equal to the folder name; `description`: non-empty, ≤ 1024
+  characters; `SKILL.md` ≤ 1 MiB. Invalid skills in a layer are skipped with a
+  warning; `skill add` refuses them (exit code 2). The front matter parser
+  covers the YAML subset front matters use (plain/quoted scalars, `|`/`>`
+  blocks, continuation lines; other keys ignored) instead of a YAML crate.
+- **System skills**: `neurox-basics` (tools, checkpoint → inspect → verify
+  loop, approvals, interface priority) and `neurox-recovery` (OOM, disk,
+  refused hosts, retry limit). Installed at `$out/share/neurox/skills/system`;
+  agentd uses `skills_dir` from agentd.toml (set by the NixOS module), else
+  `<exe>/../../share/neurox/skills/system`.
+- **Adapters.** `Adapter` gained `skills_dir()`, `instructions_file()` and
+  `mcp_config_file()`; `Workspace` gained `mcp_command` (the `neurox` binary
+  next to agentd, run as `neurox mcp serve`). The shell adapter uses
+  `~/.neurox/skills` and `~/.neurox/NOTES.md`; its `.bashrc` is unchanged.
+- **Codex CLI assumptions** (to check against the packaged Codex version in
+  the M5 VM test): flags `--dangerously-bypass-approvals-and-sandbox` and
+  `codex resume --last`; `CODEX_HOME` left at its default `~/.codex` (= the
+  worktree home). `config.toml` sets `check_for_update_on_startup = false`,
+  `approval_policy = "never"`, `sandbox_mode = "danger-full-access"`,
+  `[notice] hide_full_access_warning = true`, trusts the checkout under
+  `[projects."<src>"]`, registers `[mcp_servers.neurox]`, and selects a custom
+  model provider `neurox-openai` (`base_url = https://api.openai.com/v1`,
+  `env_key = "OPENAI_API_KEY"`, `wire_api = "responses"`). The provider makes
+  Codex take the key from the environment without a login screen and without
+  `~/.codex/auth.json` (which would put the key into the worktree and its
+  snapshots). ChatGPT sign-in is not supported.
+- **보안 경계 변경**: `api.openai.com` was added to the default network allow
+  list (agentd defaults and the NixOS module) as the Codex adapter's model
+  API (spec §11 "설정된 모델 API").

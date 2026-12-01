@@ -5,6 +5,7 @@ mod cmd_approve;
 mod cmd_deps;
 mod cmd_mcp;
 mod cmd_project;
+mod cmd_project_ext;
 mod cmd_review;
 mod cmd_secret;
 mod cmd_snap;
@@ -242,6 +243,68 @@ enum ProjectCmd {
     /// Dependencies in [deps] and project.lock.
     #[command(subcommand)]
     Deps(DepsCmd),
+    /// External MCP servers in [mcp.<name>].
+    #[command(subcommand)]
+    Mcp(McpCmd),
+    /// Skills agents get (system, user and project layers).
+    #[command(subcommand)]
+    Skill(SkillCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum McpCmd {
+    /// Add or replace an MCP server, e.g. `github github-mcp@1.4`.
+    Add {
+        name: String,
+        /// Package and version, e.g. `github-mcp@1.4`.
+        package: String,
+        /// Secret (from `neurox secret set`) given to this server only.
+        #[arg(long = "secret", value_name = "NAME")]
+        secrets: Vec<String>,
+        /// Tools that run without asking (glob, e.g. `read_*`).
+        #[arg(long = "allow", value_name = "PAT")]
+        allow: Vec<String>,
+        /// Tools that need a human's approval.
+        #[arg(long = "ask", value_name = "PAT")]
+        ask: Vec<String>,
+        /// Tools that never run.
+        #[arg(long = "deny", value_name = "PAT")]
+        deny: Vec<String>,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Remove an MCP server.
+    Rm {
+        name: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// The project's MCP servers and their tool policies.
+    List {
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum SkillCmd {
+    /// Copy a skill folder (with SKILL.md) into the project's skills.
+    Add {
+        dir: PathBuf,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Remove a project skill.
+    Rm {
+        name: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Every skill an agent of this project gets, by layer.
+    List {
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -491,6 +554,14 @@ async fn connect(cli: &Cli) -> anyhow::Result<Client> {
     }
 }
 
+/// `--repo` made absolute, or the current directory.
+fn repo_or_cwd(repo: &Option<PathBuf>) -> anyhow::Result<PathBuf> {
+    Ok(match repo {
+        Some(repo) => std::path::absolute(repo)?,
+        None => std::env::current_dir()?,
+    })
+}
+
 fn print_json<T: Serialize>(value: &T) -> anyhow::Result<()> {
     println!("{}", serde_json::to_string(value)?);
     Ok(())
@@ -611,6 +682,46 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
                 }
             }
         }
+        Command::Project(ProjectCmd::Mcp(cmd)) => match cmd {
+            McpCmd::Add {
+                name,
+                package,
+                secrets,
+                allow,
+                ask,
+                deny,
+                repo,
+            } => {
+                let params = McpAddParams {
+                    repo: repo_or_cwd(repo)?,
+                    name: name.clone(),
+                    package: package.clone(),
+                    secrets: secrets.clone(),
+                    allow: allow.clone(),
+                    ask: ask.clone(),
+                    deny: deny.clone(),
+                };
+                cmd_project_ext::mcp_add(cli.json, &mut c, params).await?
+            }
+            McpCmd::Rm { name, repo } => {
+                cmd_project_ext::mcp_rm(cli.json, &mut c, repo_or_cwd(repo)?, name).await?
+            }
+            McpCmd::List { repo } => {
+                cmd_project_ext::mcp_list(cli.json, &mut c, repo_or_cwd(repo)?).await?
+            }
+        },
+        Command::Project(ProjectCmd::Skill(cmd)) => match cmd {
+            SkillCmd::Add { dir, repo } => {
+                let dir = std::path::absolute(dir)?;
+                cmd_project_ext::skill_add(cli.json, &mut c, repo_or_cwd(repo)?, dir).await?
+            }
+            SkillCmd::Rm { name, repo } => {
+                cmd_project_ext::skill_rm(cli.json, &mut c, repo_or_cwd(repo)?, name).await?
+            }
+            SkillCmd::List { repo } => {
+                cmd_project_ext::skill_list(cli.json, &mut c, repo_or_cwd(repo)?).await?
+            }
+        },
         Command::Project(ProjectCmd::Network(cmd)) => {
             let (decision, pattern, repo) = match cmd {
                 NetworkCmd::Allow { pattern, repo } => (Some(Decision::Allow), Some(pattern), repo),
@@ -1041,6 +1152,65 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn project_mcp_and_skill_arguments() -> anyhow::Result<()> {
+        let cli = Cli::try_parse_from([
+            "neurox",
+            "--json",
+            "project",
+            "mcp",
+            "add",
+            "github",
+            "github-mcp@1.4",
+            "--secret",
+            "GITHUB_TOKEN",
+            "--allow",
+            "read_*",
+            "--ask",
+            "create_pr",
+            "--ask",
+            "push",
+        ])?;
+        assert!(cli.json);
+        match &cli.command {
+            Some(Command::Project(ProjectCmd::Mcp(McpCmd::Add {
+                name,
+                package,
+                secrets,
+                allow,
+                ask,
+                deny,
+                repo,
+            }))) => {
+                assert_eq!(
+                    (name.as_str(), package.as_str()),
+                    ("github", "github-mcp@1.4")
+                );
+                assert_eq!(secrets, &["GITHUB_TOKEN"]);
+                assert_eq!(allow, &["read_*"]);
+                assert_eq!(ask, &["create_pr", "push"]);
+                assert!(deny.is_empty() && repo.is_none());
+            }
+            other => panic!("parsed as {other:?}"),
+        }
+        let cli = Cli::try_parse_from(["neurox", "project", "skill", "add", "./my-skill"])?;
+        assert!(matches!(
+            &cli.command,
+            Some(Command::Project(ProjectCmd::Skill(SkillCmd::Add { dir, repo: None })))
+                if dir == Path::new("./my-skill")
+        ));
+        for args in [
+            &["neurox", "project", "skill", "list", "--repo", "/r"][..],
+            &["neurox", "project", "skill", "rm", "lint"],
+            &["neurox", "project", "mcp", "rm", "github"],
+            &["neurox", "project", "mcp", "list"],
+        ] {
+            Cli::try_parse_from(args)?;
+        }
+        assert!(Cli::try_parse_from(["neurox", "project", "mcp", "add", "github"]).is_err());
+        Ok(())
     }
 
     #[test]

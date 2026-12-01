@@ -8,9 +8,11 @@
 //!   token from `claude setup-token` (`CLAUDE_CODE_OAUTH_TOKEN`), passed as an
 //!   environment variable (ADR 0004).
 //! - `~/.claude.json` is pre-seeded so no first-run dialog blocks a headless
-//!   start.
+//!   start, and registers the built-in MCP server (user scope, ADR 0009).
+//! - Skills: `~/.claude/skills/<name>/`; instructions: `~/.claude/CLAUDE.md`
+//!   (user memory, read in every session).
 
-use crate::{Adapter, HomeFile, Workspace};
+use crate::{Adapter, HomeFile, Workspace, MCP_SERVER_NAME};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Claude;
@@ -78,11 +80,27 @@ impl Adapter for Claude {
         vec![(var.to_owned(), credential.to_owned())]
     }
 
+    fn skills_dir(&self) -> &'static str {
+        ".claude/skills"
+    }
+
+    fn instructions_file(&self) -> &'static str {
+        ".claude/CLAUDE.md"
+    }
+
+    fn mcp_config_file(&self) -> Option<&'static str> {
+        Some(".claude.json")
+    }
+
     fn home_files(&self, ws: Workspace<'_>, credential: Option<&str>) -> Vec<HomeFile> {
+        let (command, args) = crate::mcp_command(ws);
         let mut config = serde_json::json!({
             "hasCompletedOnboarding": true,
             "projects": {
                 ws.src.to_string_lossy(): { "hasTrustDialogAccepted": true }
+            },
+            "mcpServers": {
+                MCP_SERVER_NAME: { "type": "stdio", "command": command, "args": args, "env": {} }
             }
         });
         // Claude Code asks once before using an API key from the environment;
@@ -119,8 +137,8 @@ impl Adapter for Claude {
             },
             // User-level memory: read by Claude Code in every session.
             HomeFile {
-                path: ".claude/CLAUDE.md".to_owned(),
-                contents: crate::system_notes(ws.hook),
+                path: self.instructions_file().to_owned(),
+                contents: crate::system_notes(ws, self.skills_dir()),
             },
         ]
     }
@@ -129,7 +147,6 @@ impl Adapter for Claude {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn prompt_is_passed_as_argument() {
@@ -153,11 +170,7 @@ mod tests {
 
     #[test]
     fn home_config_trusts_the_worktree() -> Result<(), serde_json::Error> {
-        let ws = Workspace {
-            src: Path::new("/var/lib/neurox/worktrees/a/src"),
-            home: Path::new("/var/lib/neurox/worktrees/a/home"),
-            hook: Path::new("/nix/store/x/bin/agentd"),
-        };
+        let ws = crate::test_workspace();
         let files = Claude.home_files(ws, Some("sk-ant-api03-0123456789abcdefghijKLMN"));
         let settings: serde_json::Value = serde_json::from_str(&files[1].contents)?;
         assert_eq!(
@@ -165,8 +178,24 @@ mod tests {
             "/nix/store/x/bin/agentd hook claude-pre-tool"
         );
         assert_eq!(settings["hooks"]["PostToolUse"][0]["matcher"], "Bash");
-        assert!(files[2].contents.contains("hook verify"));
+        assert_eq!(files[2].path, ".claude/CLAUDE.md");
+        assert!(files[2]
+            .contents
+            .contains("/nix/store/x/bin/agentd hook verify"));
+        assert!(files[2].contents.contains("snapshot_create"));
+        assert!(files[2]
+            .contents
+            .contains("~/.claude/skills/neurox-basics/SKILL.md"));
         let config: serde_json::Value = serde_json::from_str(&files[0].contents)?;
+        assert_eq!(
+            config["mcpServers"]["neurox"],
+            serde_json::json!({
+                "type": "stdio",
+                "command": "/nix/store/x/bin/neurox",
+                "args": ["mcp", "serve"],
+                "env": {}
+            })
+        );
         assert_eq!(
             config["projects"]["/var/lib/neurox/worktrees/a/src"]["hasTrustDialogAccepted"],
             true

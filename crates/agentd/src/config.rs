@@ -32,6 +32,9 @@ pub struct Config {
     pub nixpkgs: PathBuf,
     /// Where GC roots for project profiles go.
     pub gcroots_dir: PathBuf,
+    /// The system skills layer (ADR 0009). Default: `share/neurox/skills/system`
+    /// of the package that holds the agentd executable.
+    pub skills_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -71,6 +74,7 @@ impl Default for Config {
             github: GitHubConfig::default(),
             nixpkgs: PathBuf::from("/run/current-system/nixpkgs"),
             gcroots_dir: PathBuf::from("/nix/var/nix/gcroots/neurox"),
+            skills_dir: None,
         }
     }
 }
@@ -101,6 +105,8 @@ pub const DEFAULT_ALLOW: &[&str] = &[
     "statsig.anthropic.com",
     "console.anthropic.com",
     "claude.ai",
+    // Codex CLI (ADR 0009).
+    "api.openai.com",
     "github.com",
     "api.github.com",
     "codeload.github.com",
@@ -227,6 +233,19 @@ impl Config {
         Ok(config)
     }
 
+    /// The system skills: `skills_dir`, else `<exe>/../../share/neurox/skills/system`
+    /// (`$out/bin/agentd` → `$out/share/…`).
+    pub fn system_skills_dir(&self, exe: &Path) -> PathBuf {
+        match &self.skills_dir {
+            Some(dir) => dir.clone(),
+            None => exe
+                .parent()
+                .and_then(Path::parent)
+                .unwrap_or(Path::new("/"))
+                .join("share/neurox/skills/system"),
+        }
+    }
+
     pub fn db_path(&self) -> PathBuf {
         self.state_dir.join("agentd.db")
     }
@@ -279,6 +298,20 @@ mod tests {
         assert_eq!(config.network.allow, vec!["web".to_owned()]);
         assert_eq!(config.resources.memory, "1G");
         assert_eq!(config.resources.tasks, 4096);
+        Ok(())
+    }
+
+    #[test]
+    fn system_skills_default_to_the_package_share() -> Result<(), toml::de::Error> {
+        let exe = Path::new("/nix/store/abc-neurox/bin/agentd");
+        assert_eq!(
+            Config::parse("")?.system_skills_dir(exe),
+            Path::new("/nix/store/abc-neurox/share/neurox/skills/system")
+        );
+        assert_eq!(
+            Config::parse("skills_dir = \"/opt/skills\"")?.system_skills_dir(exe),
+            Path::new("/opt/skills")
+        );
         Ok(())
     }
 

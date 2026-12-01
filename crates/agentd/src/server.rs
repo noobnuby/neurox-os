@@ -178,6 +178,20 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
         ProjectDepsLock::NAME => {
             call::<ProjectDepsLock, _, _>(p, |p| async move { d.deps_lock(&p.repo).await }).await
         }
+        ProjectSkillAdd::NAME => {
+            call::<ProjectSkillAdd, _, _>(
+                p,
+                |p| async move { d.skill_add(&p.repo, &p.source).await },
+            )
+            .await
+        }
+        ProjectSkillRm::NAME => {
+            call::<ProjectSkillRm, _, _>(p, |p| async move { d.skill_rm(&p.repo, &p.name).await })
+                .await
+        }
+        ProjectSkillList::NAME => {
+            call::<ProjectSkillList, _, _>(p, |p| async move { d.skill_list(&p.repo).await }).await
+        }
         ReviewMerge::NAME => call::<ReviewMerge, _, _>(p, |p| d.review_merge(p)).await,
         ApproveList::NAME => {
             call::<ApproveList, _, _>(p, |p| async move { d.approve_list(p.all) }).await
@@ -329,7 +343,7 @@ mod tests {
             .iter()
             .map(|a| a["name"].clone())
             .collect();
-        assert_eq!(names, [json!("claude"), json!("shell")]);
+        assert_eq!(names, [json!("claude"), json!("codex"), json!("shell")]);
     }
 
     #[tokio::test]
