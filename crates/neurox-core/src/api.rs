@@ -1068,6 +1068,44 @@ method!(
     McpCalls, "mcp.calls", McpCallsParams => Vec<McpCallRecord>
 );
 
+// ----------------------------------------------------------- screen (M6)
+
+/// A screenshot of a worktree's virtual display (docs/decisions/0010).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenImage {
+    pub width: u32,
+    pub height: u32,
+    /// PNG, base64-encoded.
+    pub png_base64: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenViewParams {
+    pub name: WtName,
+    /// Allow keyboard and mouse input (default: view only).
+    #[serde(default)]
+    pub control: bool,
+}
+
+/// Where the VNC relay listens on the host. It stays open while the
+/// requesting connection stays open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenViewInfo {
+    /// Always loopback; reach it over `ssh -L`.
+    pub host: String,
+    pub port: u16,
+}
+
+method!(
+    /// Screenshot of the worktree's virtual display (for humans).
+    ScreenCapture, "screen.capture", WtRef => ScreenImage
+);
+method!(
+    /// Start a VNC relay to the worktree's display; it closes when this
+    /// connection closes.
+    ScreenView, "screen.view", ScreenViewParams => ScreenViewInfo
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

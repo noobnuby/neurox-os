@@ -344,6 +344,23 @@ method!(
     BuiltinCallLog, "agent.mcp_log", BuiltinCallReport => ()
 );
 
+// ------------------------------------------- virtual display (M6, ADR 0010)
+
+/// The worktree's display is up; agentd reaches its X server through this
+/// process (as the sandbox sees it, the pid of Xvfb).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayInfo {
+    /// Xvfb's pid inside the sandbox's pid namespace.
+    pub pid: u32,
+    /// X display number (always 0 today).
+    pub display: u32,
+}
+
+method!(
+    /// Report a started virtual display.
+    DisplayStarted, "agent.display_started", DisplayInfo => ()
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

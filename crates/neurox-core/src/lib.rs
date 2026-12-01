@@ -21,4 +21,5 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 4: approvals, network rules, secrets, review pr/merge (M3).
 /// 5: project init and dependencies (M4).
 /// 6: MCP gateway, skills, agent tools for the built-in MCP server (M5).
-pub const API_VERSION: u32 = 6;
+/// 7: virtual display and screen (M6).
+pub const API_VERSION: u32 = 7;
