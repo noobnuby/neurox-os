@@ -21,6 +21,26 @@ pub struct Lock {
     pub source: String,
     /// Sorted by name.
     pub packages: Vec<LockedPackage>,
+    /// External MCP servers (`[[mcp]]`, ADR 0009), sorted by server name.
+    /// Not part of the profile hash: they are not in the agent's profile.
+    pub mcp: Vec<LockedMcp>,
+}
+
+/// One `[mcp.<name>]` server's package, pinned (ADR 0009).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LockedMcp {
+    /// The server's name in project.toml (`github`).
+    pub name: String,
+    /// As written in project.toml (`github-mcp@1.4`).
+    pub package: String,
+    /// The exact version.
+    pub version: String,
+    /// The nixpkgs attribute.
+    pub attr: String,
+    pub store_path: String,
+    /// The executable, inside `store_path`.
+    pub bin: String,
 }
 
 #[derive(Deserialize)]
@@ -31,6 +51,27 @@ struct RawLock {
     source: String,
     #[serde(default)]
     package: Vec<RawPackage>,
+    #[serde(default)]
+    mcp: Vec<LockedMcp>,
+}
+
+/// Checks that `bin` is a file path strictly inside `store_path`
+/// (`<store_path>/<relative path>` without `.`/`..` components).
+pub fn validate_bin(store_path: &str, bin: &str) -> Result<(), String> {
+    let rest = bin
+        .strip_prefix(store_path)
+        .and_then(|r| r.strip_prefix('/'))
+        .ok_or_else(|| format!("bin {bin:?} is not inside {store_path:?}"))?;
+    if rest.is_empty()
+        || rest
+            .split('/')
+            .any(|c| c.is_empty() || c == "." || c == "..")
+    {
+        return Err(format!(
+            "bin {bin:?} is not a plain path inside the store path"
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -92,11 +133,25 @@ pub fn parse(text: &str) -> Result<Lock, String> {
         });
     }
     packages.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut seen = BTreeSet::new();
+    let mut mcp = raw.mcp;
+    for m in &mcp {
+        if m.name.is_empty() {
+            return Err("an [[mcp]] has an empty name".to_owned());
+        }
+        if !seen.insert(m.name.clone()) {
+            return Err(format!("mcp server {:?} is locked twice", m.name));
+        }
+        validate_store_path(&m.store_path).map_err(|e| format!("mcp {:?}: {e}", m.name))?;
+        validate_bin(&m.store_path, &m.bin).map_err(|e| format!("mcp {:?}: {e}", m.name))?;
+    }
+    mcp.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Lock {
         version: raw.version,
         backend: raw.backend,
         source: raw.source,
         packages,
+        mcp,
     })
 }
 
@@ -137,7 +192,26 @@ pub fn render(lock: &Lock) -> String {
         let _ = writeln!(out, "attr = {}", quote(&p.attr));
         let _ = writeln!(out, "store_path = {}", quote(&p.store_path));
     }
+    // Locks without servers render exactly as before `[[mcp]]` existed.
+    let mut servers: Vec<&LockedMcp> = lock.mcp.iter().collect();
+    servers.sort_by(|a, b| a.name.cmp(&b.name));
+    for m in servers {
+        out.push_str("\n[[mcp]]\n");
+        let _ = writeln!(out, "name = {}", quote(&m.name));
+        let _ = writeln!(out, "package = {}", quote(&m.package));
+        let _ = writeln!(out, "version = {}", quote(&m.version));
+        let _ = writeln!(out, "attr = {}", quote(&m.attr));
+        let _ = writeln!(out, "store_path = {}", quote(&m.store_path));
+        let _ = writeln!(out, "bin = {}", quote(&m.bin));
+    }
     out
+}
+
+/// The locked entry for server `name` if it pins exactly `package`.
+pub fn mcp_entry<'a>(lock: &'a Lock, name: &str, package: &str) -> Option<&'a LockedMcp> {
+    lock.mcp
+        .iter()
+        .find(|m| m.name == name && m.package == package)
 }
 
 /// SHA-256 (hex) of the sorted store paths, one per line.

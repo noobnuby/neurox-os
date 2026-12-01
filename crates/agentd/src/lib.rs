@@ -9,6 +9,7 @@ pub mod confine;
 pub mod daemon;
 pub mod db;
 pub mod deps;
+pub mod gateway;
 pub mod github;
 pub mod hook;
 pub mod listener;

@@ -18,7 +18,7 @@ fn manifest_err(e: manifest::ManifestError) -> RpcError {
 }
 
 impl Daemon {
-    async fn repo_root(&self, repo: &Path) -> Result<PathBuf, RpcError> {
+    pub(crate) async fn repo_root(&self, repo: &Path) -> Result<PathBuf, RpcError> {
         Ok(self
             .git
             .out(repo, &["rev-parse", "--show-toplevel"])
@@ -28,7 +28,7 @@ impl Daemon {
 
     /// Writes a file in the user's repository as the user (so it keeps
     /// their ownership), atomically.
-    async fn write_as_user(&self, path: &Path, text: &str) -> Result<(), RpcError> {
+    pub(crate) async fn write_as_user(&self, path: &Path, text: &str) -> Result<(), RpcError> {
         let tmp = path.with_extension("neurox-tmp");
         let dir = path.parent().unwrap_or(Path::new("/"));
         // Absolute: the agentd service PATH has coreutils but no shell.
@@ -67,7 +67,7 @@ impl Daemon {
         Ok(())
     }
 
-    fn read_manifest_text(dir: &Path) -> Result<String, RpcError> {
+    pub(crate) fn read_manifest_text(dir: &Path) -> Result<String, RpcError> {
         let path = dir.join(project::MANIFEST);
         std::fs::read_to_string(&path).map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -85,7 +85,7 @@ impl Daemon {
         })
     }
 
-    fn read_lock(dir: &Path) -> Result<Option<lock::Lock>, RpcError> {
+    pub(crate) fn read_lock(dir: &Path) -> Result<Option<lock::Lock>, RpcError> {
         match std::fs::read_to_string(dir.join(project::LOCKFILE)) {
             Ok(text) => lock::parse(&text)
                 .map(Some)
@@ -171,7 +171,7 @@ impl Daemon {
         self.deps_list(&root).await
     }
 
-    fn lock_info(path: PathBuf, l: &lock::Lock) -> LockInfo {
+    pub(crate) fn lock_info(path: PathBuf, l: &lock::Lock) -> LockInfo {
         LockInfo {
             path,
             backend: l.backend.clone(),
@@ -185,9 +185,12 @@ impl Daemon {
     pub async fn deps_lock(&self, repo: &Path) -> Result<LockInfo, RpcError> {
         let root = self.repo_root(repo).await?;
         let m = manifest::parse(&Self::read_manifest_text(&root)?).map_err(manifest_err)?;
-        let l = self.deps.resolve(&m.deps).await?;
+        // `[deps]` and `[mcp.*]` (ADR 0009); the human's command approves
+        // the servers it locks.
+        let l = self.lock_project(&root, &m).await?;
         let path = root.join(project::LOCKFILE);
         self.write_as_user(&path, &lock::render(&l)).await?;
+        self.approve_locked_servers(&root, &m, &l)?;
         Ok(Self::lock_info(path, &l))
     }
 
@@ -282,9 +285,11 @@ impl Daemon {
         }
         let l = match Self::read_lock(src)? {
             Some(l) if lock::covers(&l, &m.deps) => l,
-            _ => {
+            old => {
                 // Lock in the worktree; the agent (or human) commits it.
-                let l = self.deps.resolve(&m.deps).await?;
+                // `[[mcp]]` entries are kept as they were (ADR 0009).
+                let mut l = self.deps.resolve(&m.deps).await?;
+                l.mcp = old.map(|o| o.mcp).unwrap_or_default();
                 self.write_as_user(&src.join(project::LOCKFILE), &lock::render(&l))
                     .await?;
                 let _ = self.db().map(|mut db| {

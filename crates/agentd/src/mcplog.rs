@@ -179,6 +179,23 @@ fn row_to_record(row: &Row<'_>) -> rusqlite::Result<Option<McpCallRecord>> {
     }))
 }
 
+/// [`insert`] on its own connection to the database at `db_path`.
+pub fn insert_at(db_path: &Path, call: &NewCall) -> Result<i64, RpcError> {
+    insert(&open(db_path)?, call)
+}
+
+/// [`finish`] on its own connection to the database at `db_path`.
+pub fn finish_at(
+    db_path: &Path,
+    id: i64,
+    outcome: &str,
+    duration_ms: i64,
+    result: Option<&str>,
+    error: Option<&str>,
+) -> Result<(), RpcError> {
+    finish(&open(db_path)?, id, outcome, duration_ms, result, error)
+}
+
 /// The log, newest first; with a worktree, its calls and its children's.
 pub fn list(conn: &Connection, params: &McpCallsParams) -> Result<Vec<McpCallRecord>, RpcError> {
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);

@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use agentd::project::lock::{self, Lock, LOCK_VERSION};
+use agentd::project::lock::{self, Lock, LockedMcp, LOCK_VERSION};
 use neurox_core::api::LockedPackage;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -29,6 +29,77 @@ fn sample() -> Lock {
             pkg("python", "3.11", "3.11.14", H1),
             pkg("nodejs", "20", "20.19.0", H2),
         ],
+        mcp: Vec::new(),
+    }
+}
+
+fn server(name: &str, hash: &str) -> LockedMcp {
+    let store_path = format!("/nix/store/{hash}-github-mcp-server-1.4.2");
+    LockedMcp {
+        name: name.to_owned(),
+        package: "github-mcp@1.4".to_owned(),
+        version: "1.4.2".to_owned(),
+        attr: "github-mcp-server".to_owned(),
+        bin: format!("{store_path}/bin/github-mcp-server"),
+        store_path,
+    }
+}
+
+#[test]
+fn mcp_entries_round_trip_after_the_packages() -> TestResult {
+    let mut l = sample();
+    l.mcp = vec![server("zeta", H2), server("github", H1)];
+    let text = lock::render(&l);
+    let without = lock::render(&sample());
+    assert!(
+        text.starts_with(&without),
+        "packages render as before:\n{text}"
+    );
+    assert!(text.contains(&format!(
+        "\n[[mcp]]\nname = \"github\"\npackage = \"github-mcp@1.4\"\nversion = \"1.4.2\"\n\
+         attr = \"github-mcp-server\"\nstore_path = \"/nix/store/{H1}-github-mcp-server-1.4.2\"\n\
+         bin = \"/nix/store/{H1}-github-mcp-server-1.4.2/bin/github-mcp-server\"\n"
+    )));
+    let parsed = lock::parse(&text)?;
+    let names: Vec<&str> = parsed.mcp.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["github", "zeta"]);
+    assert_eq!(lock::render(&parsed), text);
+    // Servers are not in the agent's profile, so not in its hash.
+    assert_eq!(lock::profile_hash(&parsed), lock::profile_hash(&sample()));
+    assert_eq!(
+        lock::mcp_entry(&parsed, "github", "github-mcp@1.4").map(|m| m.version.as_str()),
+        Some("1.4.2")
+    );
+    assert!(lock::mcp_entry(&parsed, "github", "github-mcp@2").is_none());
+    Ok(())
+}
+
+#[test]
+fn old_locks_without_mcp_still_parse() -> TestResult {
+    let parsed = lock::parse(&lock::render(&sample()))?;
+    assert!(parsed.mcp.is_empty());
+    Ok(())
+}
+
+#[test]
+fn mcp_entries_are_validated() {
+    let mut l = sample();
+    l.mcp = vec![server("github", H1)];
+    let good = lock::render(&l);
+    let bin = format!("/nix/store/{H1}-github-mcp-server-1.4.2/bin/github-mcp-server");
+    let cases = [
+        good.replace(&bin, "/bin/sh"),
+        good.replace(
+            &bin,
+            &format!("/nix/store/{H1}-github-mcp-server-1.4.2/../x/bin/sh"),
+        ),
+        good.replace(&bin, &format!("/nix/store/{H1}-github-mcp-server-1.4.2")),
+        good.replace(&bin, &format!("/nix/store/{H1}-github-mcp-server-1.4.2x/bin/a")),
+        good.replace("bin = ", "extra = 1\nbin = "),
+        format!("{good}\n[[mcp]]\nname = \"github\"\npackage = \"x\"\nversion = \"1\"\nattr = \"x\"\nstore_path = \"/nix/store/{H2}-x\"\nbin = \"/nix/store/{H2}-x/bin/x\"\n"),
+    ];
+    for case in cases {
+        assert!(lock::parse(&case).is_err(), "accepted:\n{case}");
     }
 }
 
