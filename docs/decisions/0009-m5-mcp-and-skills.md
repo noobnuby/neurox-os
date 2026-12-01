@@ -74,3 +74,67 @@ the agents' own prompts are turned off.
   approval-gated (spec §9, §11): agents propose through `request_approval`
   (`skill_change`, `mcp_add`); `neurox project skill|mcp add|rm|list` run by
   the human edit project.toml directly (the human's command is the approval).
+
+## Decisions in implementation (part B: gateway)
+
+- **Packages (스펙 공백)**: `package = "<name>@<version>"` or `"<name>"`
+  (any version). A small table (`deps::mcp::KNOWN`) maps known names to a
+  nixpkgs attribute, executable, stdio arguments and environment aliases
+  (`github-mcp` → `github-mcp-server`, `bin/github-mcp-server stdio`,
+  `GITHUB_PERSONAL_ACCESS_TOKEN` from `GITHUB_TOKEN`). Any other name is
+  the nixpkgs attribute itself, as `[deps]` does; no separate
+  `nixpkgs#attr` syntax. The executable is the table's, else
+  `bin/<attr>`, else the only file in `bin/`. The version request is
+  checked like `[deps]`.
+- **Lock**: `[[mcp]]` entries (`name`, `package`, `version`, `attr`,
+  `store_path`, `bin`) after `[[package]]`; a lock without servers renders
+  exactly as before and old locks parse. `bin` must be a plain path inside
+  `store_path`. Servers are **not** part of the profile hash (they are not
+  in the agent's profile); the hash definition is unchanged.
+  `project deps lock` and `project mcp add` lock deps and servers together
+  (store paths realised with GC roots `mcp-<store hash>-0`); `mcp add`
+  resolves before writing, so an unresolvable package changes nothing.
+  When agentd re-locks `[deps]` for a worktree it keeps the `[[mcp]]`
+  entries.
+- **Trusted copy**: servers, their policy and their lock entries come from
+  `project.toml` / `project.lock` at the worktree's base commit. A server
+  the trusted lock does not pin is resolved at first use from the system's
+  nixpkgs (nothing is written). The checkout's files are never read.
+- **`mcp_add` approval (stricter than above)**: remembered per project,
+  server, package, **locked store path and secret names**, so a changed
+  program or a new secret is asked again. `project mcp add` and
+  `project deps lock` record the human's approval. `agent.mcp_tools` does
+  not wait: it opens the request (once) and leaves the server out until
+  approved; `agent.mcp_call` waits for it. A refusal keeps the server off
+  until the worktree runs again. The global `approve policy` for `mcp_add`
+  and `mcp_call` applies (allow/deny skip the question).
+- **Sandbox**: own transient scope `neurox-mcp-<wt id>-<server>.scope`
+  (MemoryMax 1G, TasksMax 256, CPUQuota 100%; not counted in the
+  worktree's limits), human uid without groups, bwrap with new
+  user/pid/net/uts/ipc namespaces, Landlock (write: `/tmp`, `/dev`) and
+  seccomp as for agents. Read-only: system, checkout, git directory.
+  Empty tmpfs `/tmp` is `HOME`. Network only through the worktree's proxy
+  (its rules and log apply). No agent socket.
+- **Secrets**: decrypted per start and passed only as environment of the
+  server process (never argv, files or logs). Values of the server's
+  secrets (4 characters or more) are replaced by `[redacted:NAME]` in the
+  call log, approval details, the server's stderr (debug log) **and in
+  results returned to the agent** (spec §11 outranks "result unchanged";
+  this is the only change made to results). Results over 900 KiB are
+  refused (agent socket frame limit).
+- **Runtime**: started lazily on first use, kept running, started again
+  after it exits (at most 5 starts per 60 s), stopped on `wt stop`, `rm`
+  and agent exit. Timeouts: initialize 60 s, tools/list 30 s, tools/call
+  300 s (a timed-out call is cancelled with `notifications/cancelled`).
+  Server requests other than `ping` get "method not found" (no sampling,
+  roots or elicitation). Tool names outside `[A-Za-z0-9_.-]{1,128}` are not
+  listed.
+- **Server names**: `[a-z0-9][a-z0-9_-]*`, at most 32, no `__`, not ending
+  in `_` (they appear in tool and unit names); others are skipped.
+- **Call log**: one row per call, written before any wait; `ask` rows carry
+  the `mcp_call` approval id; outcomes `ok`, `error`, `denied` (`pending`
+  while waiting). A caller that hangs up while waiting closes its approval
+  and row as denied.
+- **Client timeout**: `agent.mcp_call` can wait up to 30 min for approvals;
+  the in-sandbox client (`agentd hook` / `neurox mcp serve`) must use the
+  approval timeout for it, like `agent.request_approval`.
