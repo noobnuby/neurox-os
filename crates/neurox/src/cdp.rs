@@ -232,17 +232,39 @@ pub async fn http_json(port: u16, method: &str, path: &str) -> Result<Value, Cdp
             .write_all(request.as_bytes())
             .await
             .map_err(|e| CdpError::Http(e.to_string()))?;
+        // Chromium may keep the connection open after answering, so stop
+        // as soon as the whole answer (by Content-Length) is in.
         let mut raw = Vec::new();
-        (&mut stream)
-            .take(MAX_HTTP as u64)
-            .read_to_end(&mut raw)
-            .await
-            .map_err(|e| CdpError::Http(e.to_string()))?;
+        let mut buf = [0u8; 8192];
+        while !response_complete(&raw) && raw.len() < MAX_HTTP {
+            let n = stream
+                .read(&mut buf)
+                .await
+                .map_err(|e| CdpError::Http(e.to_string()))?;
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(buf.get(..n).unwrap_or_default());
+        }
         parse_http(&raw)
     };
     tokio::time::timeout(Duration::from_secs(10), work)
         .await
         .map_err(|_| CdpError::Http(format!("{method} {path}: no answer")))?
+}
+
+/// Whether `raw` holds the headers and a body as long as its
+/// `Content-Length` (without that header, only EOF ends the answer).
+pub fn response_complete(raw: &[u8]) -> bool {
+    let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return false;
+    };
+    let head = String::from_utf8_lossy(raw.get(..split).unwrap_or_default());
+    head.split("\r\n")
+        .filter_map(|l| l.split_once(':'))
+        .find(|(name, _)| name.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .is_some_and(|len| raw.len() >= split + 4 + len)
 }
 
 /// Status line, headers and body of an HTTP/1.1 response; the body as
@@ -507,5 +529,42 @@ mod tests {
         let v = http_json(port, "PUT", "/json/new?about:blank").await?;
         assert_eq!(v["request"], "PUT /json/new?about:blank HTTP/1.1");
         Ok(())
+    }
+
+    /// Like Chromium: answers, then keeps the connection open.
+    #[tokio::test]
+    async fn http_answer_ends_at_content_length() -> TestResult {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf).await;
+                let body = r#"{"Browser":"Chrome"}"#;
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(answer.as_bytes()).await;
+                tokio::time::sleep(Duration::from_secs(60)).await;
+            }
+        });
+        let started = std::time::Instant::now();
+        let v = http_json(port, "GET", "/json/version").await?;
+        assert_eq!(v["Browser"], "Chrome");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        Ok(())
+    }
+
+    #[test]
+    fn completeness_follows_content_length() {
+        assert!(!response_complete(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab"
+        ));
+        assert!(response_complete(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd"
+        ));
+        assert!(!response_complete(b"HTTP/1.1 200 OK\r\n\r\nabcd"));
+        assert!(!response_complete(b"HTTP/1.1 200"));
     }
 }
