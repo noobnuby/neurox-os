@@ -61,6 +61,14 @@ impl Adapter for Shell {
         prompt.map(str::to_owned)
     }
 
+    fn skills_dir(&self) -> &'static str {
+        ".neurox/skills"
+    }
+
+    fn instructions_file(&self) -> &'static str {
+        ".neurox/NOTES.md"
+    }
+
     fn home_files(&self, ws: Workspace<'_>, _credential: Option<&str>) -> Vec<HomeFile> {
         vec![
             HomeFile {
@@ -68,8 +76,8 @@ impl Adapter for Shell {
                 contents: BASHRC.to_owned(),
             },
             HomeFile {
-                path: ".neurox/NOTES.md".to_owned(),
-                contents: crate::system_notes(ws.hook),
+                path: self.instructions_file().to_owned(),
+                contents: crate::system_notes(ws, self.skills_dir()),
             },
         ]
     }
@@ -78,7 +86,6 @@ impl Adapter for Shell {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     #[test]
     fn bashrc_reports_every_command() {
@@ -88,13 +95,10 @@ mod tests {
         let source = BASHRC.find(". /etc/bashrc").unwrap_or(usize::MAX);
         let restore = BASHRC.find("PATH=$__neurox_path").unwrap_or(0);
         assert!(source < restore, "PATH must be restored after /etc/bashrc");
-        let ws = Workspace {
-            src: Path::new("/w/src"),
-            home: Path::new("/w/home"),
-            hook: Path::new("/nix/store/x/bin/agentd"),
-        };
-        let files = Shell.home_files(ws, None);
+        let files = Shell.home_files(crate::test_workspace(), None);
         assert_eq!(files[0].path, ".bashrc");
+        assert_eq!(files[0].contents, BASHRC);
+        assert_eq!(files[1].path, ".neurox/NOTES.md");
         assert!(files[1]
             .contents
             .contains("/nix/store/x/bin/agentd hook verify"));
