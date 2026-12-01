@@ -60,3 +60,17 @@ fn invalid_worktree_names_are_usage_errors() -> TestResult {
     assert_eq!(out.status.code(), Some(2));
     Ok(())
 }
+
+#[test]
+fn screen_commands_parse_and_need_agentd() -> TestResult {
+    for args in [
+        &["screen", "capture", "a", "-o", "x.png"][..],
+        &["screen", "view", "a", "--control"],
+    ] {
+        let out = neurox().args(args).output()?;
+        assert_eq!(out.status.code(), Some(5), "{args:?}");
+    }
+    let out = neurox().args(["screen", "view", "Bad_Name"]).output()?;
+    assert_eq!(out.status.code(), Some(2));
+    Ok(())
+}

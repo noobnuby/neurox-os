@@ -355,6 +355,8 @@ fn builtin_tools() -> Vec<Tool> {
             input_schema: (b.schema)(),
             output_schema: None,
         })
+        // Desktop apps over AT-SPI (ADR 0010).
+        .chain(crate::atspi::tools())
         .collect()
 }
 
@@ -629,7 +631,11 @@ async fn call_tool(ctx: &Ctx, params: Value) -> Result<Value, RpcError> {
         return encode(CallToolResult::error("arguments must be a JSON object"));
     }
     let started = Instant::now();
-    if let Some(result) = call_builtin(ctx, &p.name, &arguments).await {
+    let builtin = match crate::atspi::call(&p.name, &arguments).await {
+        Some(result) => Some(result),
+        None => call_builtin(ctx, &p.name, &arguments).await,
+    };
+    if let Some(result) = builtin {
         log_builtin(link, &p.name, p.arguments, &result, started.elapsed()).await;
         return encode(result);
     }
@@ -1062,7 +1068,7 @@ mod tests {
         let mut s = Session::start(&fake);
         let r = s.request(1, "tools/list", json!({})).await?;
         let tools = r["result"]["tools"].as_array().ok_or("no tools")?;
-        assert_eq!(tools.len(), BUILTINS.len());
+        assert_eq!(tools.len(), BUILTINS.len() + crate::atspi::tools().len());
         Ok(())
     }
 

@@ -1,12 +1,13 @@
 //! API request handling.
 
 use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use neurox_core::api::*;
 use neurox_core::rpc::{self, FrameError, Id, Request, Response, RpcError};
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader};
 use tokio::net::UnixStream;
 
 use crate::daemon::{self, Daemon};
@@ -16,6 +17,30 @@ pub enum Outcome {
     Reply(Response),
     /// Send the response, then relay the connection to a shim (`wt.attach`).
     Attach(Response, UnixStream),
+    /// Send the response, then keep the connection open until the client
+    /// closes it or the future ends (`screen.view`); dropping the future
+    /// releases what it holds. Further input is discarded.
+    Hold(Response, Pin<Box<dyn Future<Output = ()> + Send>>),
+}
+
+/// Waits for `until` or for the end of the client's input, whichever is
+/// first.
+async fn hold<R>(reader: &mut R, until: Pin<Box<dyn Future<Output = ()> + Send>>)
+where
+    R: AsyncRead + Unpin,
+{
+    let drain = async {
+        let mut sink = [0u8; 512];
+        while let Ok(n) = reader.read(&mut sink).await {
+            if n == 0 {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = until => {}
+        () = drain => {}
+    }
 }
 
 /// Serves one client connection until it closes.
@@ -38,6 +63,11 @@ where
                 Some(Outcome::Attach(response, shim)) => {
                     rpc::write_frame(&mut writer, &response).await?;
                     daemon::relay(tokio::io::join(reader, writer), shim).await;
+                    return Ok(());
+                }
+                Some(Outcome::Hold(response, until)) => {
+                    rpc::write_frame(&mut writer, &response).await?;
+                    hold(&mut reader, until).await;
                     return Ok(());
                 }
             },
@@ -239,6 +269,22 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
             .await
         }
         McpCalls::NAME => call::<McpCalls, _, _>(p, |p| async move { d.mcp_calls(&p) }).await,
+        ScreenCapture::NAME => {
+            call::<ScreenCapture, _, _>(p, |p| async move { d.screen_capture(&p.name).await }).await
+        }
+        ScreenView::NAME => match params::<ScreenView>(p) {
+            Ok(p) => match d.screen_view(&p).await {
+                Ok((info, mut session)) => match serde_json::to_value(info) {
+                    Ok(value) => {
+                        let until = Box::pin(async move { session.wait().await });
+                        return Outcome::Hold(Response::ok(id, value), until);
+                    }
+                    Err(e) => Err(RpcError::new(RpcError::INTERNAL_ERROR, e.to_string())),
+                },
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        },
         other => Err(RpcError::new(
             RpcError::METHOD_NOT_FOUND,
             format!("method not found: {other}"),
@@ -283,7 +329,7 @@ mod tests {
         let daemon = test_daemon(dir.path());
         match handle_frame(&daemon, frame.as_bytes()).await {
             Some(Outcome::Reply(response)) => response,
-            Some(Outcome::Attach(..)) => panic!("unexpected attach"),
+            Some(Outcome::Attach(..) | Outcome::Hold(..)) => panic!("unexpected upgrade"),
             None => panic!("expected a response for {frame:?}"),
         }
     }
@@ -328,6 +374,62 @@ mod tests {
             respond(r#"{"jsonrpc":"2.0","method":"wt.stop","params":{"name":"missing"},"id":1}"#)
                 .await;
         assert_eq!(error_code(&r), Some(error_code::NOT_FOUND));
+    }
+
+    #[tokio::test]
+    async fn screen_methods_need_an_existing_worktree() {
+        let r = respond(
+            r#"{"jsonrpc":"2.0","method":"screen.capture","params":{"name":"missing"},"id":1}"#,
+        )
+        .await;
+        assert_eq!(error_code(&r), Some(error_code::NOT_FOUND));
+        let r = respond(
+            r#"{"jsonrpc":"2.0","method":"screen.view","params":{"name":"missing","control":true},"id":1}"#,
+        )
+        .await;
+        assert_eq!(error_code(&r), Some(error_code::NOT_FOUND));
+    }
+
+    /// Drops a flag when dropped.
+    struct DropFlag(Option<tokio::sync::oneshot::Sender<()>>);
+
+    impl Drop for DropFlag {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn hold_ends_when_the_client_closes_or_the_session_ends(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // The client closes: the held session is dropped.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let flag = DropFlag(Some(tx));
+        let until = Box::pin(async move {
+            let _flag = flag;
+            std::future::pending::<()>().await
+        });
+        let (client, server) = tokio::io::duplex(64);
+        let task = tokio::spawn(async move {
+            let mut server = server;
+            hold(&mut server, until).await;
+        });
+        let mut client = client;
+        tokio::io::AsyncWriteExt::write_all(&mut client, b"ignored\n").await?;
+        drop(client);
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx).await??;
+        task.await?;
+
+        // The session ends: hold returns although the client is still there.
+        let (_client, mut server) = tokio::io::duplex(64);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            hold(&mut server, Box::pin(async {})),
+        )
+        .await?;
+        Ok(())
     }
 
     #[tokio::test]
