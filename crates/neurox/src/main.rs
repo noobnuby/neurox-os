@@ -1,5 +1,7 @@
 //! `neurox`: command line client for agentd (docs/spec.md §12).
 
+mod browser;
+mod cdp;
 mod client;
 mod cmd_approve;
 mod cmd_deps;
@@ -11,6 +13,7 @@ mod cmd_secret;
 mod cmd_snap;
 mod cmd_sys;
 mod cmd_usage;
+mod display;
 mod format;
 mod mcp_serve;
 mod terminal;
