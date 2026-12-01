@@ -97,7 +97,7 @@ fn print_deps(json: bool, deps: &[DepInfo]) -> anyhow::Result<()> {
 // ---------------------------------------------------------------- formatting
 
 /// Left-aligned columns separated by three spaces, trailing spaces trimmed.
-fn table<const N: usize>(header: [&str; N], rows: &[[String; N]]) -> String {
+pub(crate) fn table<const N: usize>(header: [&str; N], rows: &[[String; N]]) -> String {
     let mut widths = header.map(|h| h.chars().count());
     for row in rows {
         for (w, cell) in widths.iter_mut().zip(row) {
