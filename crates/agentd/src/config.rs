@@ -22,6 +22,9 @@ pub struct Config {
     pub proxy_dir: PathBuf,
     /// Per-worktree agent sockets (ADR 0006); traversable by the human user.
     pub agent_dir: PathBuf,
+    /// Per-session directories of `screen view` (ADR 0010); traversable by
+    /// the human user.
+    pub screen_dir: PathBuf,
     pub network: NetworkConfig,
     pub resources: ResourceConfig,
     /// USD per million tokens, keyed by model id prefix (longest match wins).
@@ -68,6 +71,7 @@ impl Default for Config {
             run_dir: PathBuf::from("/run/agentd"),
             proxy_dir: PathBuf::from("/run/neurox-proxy"),
             agent_dir: PathBuf::from("/run/neurox-agent"),
+            screen_dir: PathBuf::from("/run/neurox-screen"),
             network: NetworkConfig::default(),
             resources: ResourceConfig::default(),
             pricing: default_pricing(),

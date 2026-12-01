@@ -181,6 +181,13 @@ async fn dispatch(daemon: &Arc<Daemon>, name: &WtName, request: Request) -> Resp
             Ok(p) => daemon.agent_mcp_log(name, p).and_then(encode),
             Err(e) => Err(e),
         },
+        // Virtual display (ADR 0010).
+        neurox_core::agent_api::DisplayStarted::NAME => {
+            match params::<neurox_core::agent_api::DisplayStarted>(p) {
+                Ok(p) => daemon.agent_display_started(name, p).await.and_then(encode),
+                Err(e) => Err(e),
+            }
+        }
         neurox_core::agent_api::GatewayTools::NAME => {
             daemon.gateway_tools(name).await.and_then(encode)
         }
@@ -443,6 +450,62 @@ mod tests {
             .downcast_ref::<RpcError>()
             .ok_or("expected an rpc error")?;
         assert_eq!(rpc.code, RpcError::INVALID_PARAMS);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn display_reports_and_screen_states() -> TestResult {
+        use neurox_core::agent_api::{DisplayInfo, DisplayStarted};
+        use neurox_core::api::error_code;
+
+        let dir = tempfile::tempdir()?;
+        let daemon = daemon(dir.path())?;
+        let name = WtName::parse("a")?;
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src)?;
+        daemon.db()?.insert(&record(&name, &src))?;
+        start(&daemon, &name)?;
+        let socket = daemon.cfg.wt_agent_dir("a").join(AGENT_SOCKET_NAME);
+
+        // No scope here: no process of the worktree has that pid.
+        let err = call_at::<DisplayStarted>(&socket, DisplayInfo { pid: 7, display: 0 })
+            .await
+            .err()
+            .ok_or("expected an error")?;
+        assert_eq!(rpc_code(err.as_ref()), Some(RpcError::INVALID_PARAMS));
+        let err = call_at::<DisplayStarted>(&socket, DisplayInfo { pid: 7, display: 3 })
+            .await
+            .err()
+            .ok_or("expected an error")?;
+        assert_eq!(rpc_code(err.as_ref()), Some(RpcError::INVALID_PARAMS));
+
+        // No display yet.
+        let err = daemon
+            .screen_capture(&name)
+            .await
+            .err()
+            .ok_or("expected an error")?;
+        assert_eq!(err.code, error_code::INVALID_STATE);
+
+        // A record whose process is gone is dropped.
+        let rec = crate::screen::DisplayRecord {
+            ns_pid: 7,
+            host_pid: 4_000_000,
+            display: 0,
+        };
+        daemon.displays.set(&name, rec)?;
+        let err = daemon
+            .screen_capture(&name)
+            .await
+            .err()
+            .ok_or("expected an error")?;
+        assert_eq!(err.code, error_code::INVALID_STATE);
+        assert_eq!(daemon.displays.get(&name), None);
+
+        // Stopping the worktree forgets the display.
+        daemon.displays.set(&name, rec)?;
+        daemon.stop_tasks(&name);
+        assert_eq!(daemon.displays.get(&name), None);
         Ok(())
     }
 

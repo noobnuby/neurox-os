@@ -77,6 +77,8 @@ pub struct Daemon {
     pub(crate) deps: crate::deps::NixBackend,
     /// External MCP servers of live worktrees (ADR 0009).
     pub gateway: crate::gateway::Gateway,
+    /// Virtual displays of live worktrees (ADR 0010).
+    pub(crate) displays: crate::screen::Displays,
 }
 
 /// Result of running an external command.
@@ -108,6 +110,7 @@ impl Daemon {
             gateway: crate::gateway::Gateway::new(Arc::new(
                 crate::gateway::sandbox::SandboxLauncher::new(&cfg, &exe, human.uid, human.gid),
             )),
+            displays: crate::screen::Displays::new(&cfg),
             cfg,
             db: Mutex::new(db),
             human,
@@ -135,7 +138,7 @@ impl Daemon {
 
     /// Creates the directories agentd owns.
     pub fn prepare_dirs(&self) -> std::io::Result<()> {
-        let dirs: [(PathBuf, u32); 7] = [
+        let dirs: [(PathBuf, u32); 8] = [
             (self.cfg.state_dir.clone(), 0o755),
             (self.cfg.worktrees_dir(), 0o755),
             (self.cfg.snapshots_dir(), 0o755),
@@ -143,6 +146,7 @@ impl Daemon {
             (self.cfg.run_dir.join("wt"), 0o700),
             (self.cfg.proxy_dir.clone(), 0o755),
             (self.cfg.agent_dir.clone(), 0o755),
+            (self.cfg.screen_dir.clone(), 0o755),
         ];
         for (dir, mode) in dirs {
             std::fs::create_dir_all(&dir)?;
@@ -488,6 +492,7 @@ impl Daemon {
 
     pub(crate) fn stop_tasks(&self, name: &WtName) {
         self.gateway.stop_worktree(name);
+        self.displays.clear(name);
         let id = name.id();
         for map in [&self.proxies, &self.monitors, &self.agent_servers] {
             if let Ok(mut map) = map.lock() {
@@ -758,6 +763,7 @@ impl Daemon {
             }
         }
         self.gateway.stop_worktree(name);
+        self.displays.clear(name);
         tracing::info!(%name, ?code, %status, "agent finished");
     }
 

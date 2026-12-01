@@ -24,6 +24,7 @@ pub mod project;
 pub mod proxy;
 pub mod review;
 pub mod sandbox;
+pub mod screen;
 pub mod secrets;
 pub mod server;
 pub mod shim;
