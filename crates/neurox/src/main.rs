@@ -3,6 +3,7 @@
 mod client;
 mod cmd_approve;
 mod cmd_deps;
+mod cmd_mcp;
 mod cmd_project;
 mod cmd_review;
 mod cmd_secret;
@@ -10,6 +11,7 @@ mod cmd_snap;
 mod cmd_sys;
 mod cmd_usage;
 mod format;
+mod mcp_serve;
 mod terminal;
 
 use std::io::{IsTerminal, Read, Write};
@@ -82,6 +84,23 @@ enum Command {
     /// Secrets held only by agentd (tokens, API keys).
     #[command(subcommand)]
     Secret(SecretCmd),
+    /// The built-in MCP server and the MCP call log.
+    #[command(subcommand)]
+    Mcp(McpCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum McpCmd {
+    /// Built-in MCP server on stdio (run by agents inside their sandbox).
+    Serve,
+    /// Recorded MCP tool calls, newest first.
+    Log {
+        /// Only this worktree (and its children).
+        #[arg(long, value_parser = parse_name)]
+        wt: Option<WtName>,
+        #[arg(long)]
+        limit: Option<u32>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -478,6 +497,11 @@ fn print_json<T: Serialize>(value: &T) -> anyhow::Result<()> {
 }
 
 async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
+    // Inside the sandbox: the agent socket only, never the control API.
+    if let Command::Mcp(McpCmd::Serve) = command {
+        mcp_serve::run().await?;
+        return Ok(exit::ExitCode::Success);
+    }
     let mut c = connect(cli).await?;
     match command {
         Command::Wt(cmd) => wt(cli, &mut c, cmd).await?,
@@ -616,6 +640,10 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
             SecretCmd::Rm { name } => cmd_secret::rm(cli.json, &mut c, name).await?,
             SecretCmd::List => cmd_secret::list(cli.json, &mut c).await?,
         },
+        Command::Mcp(McpCmd::Log { wt, limit }) => {
+            cmd_mcp::log(cli.json, &mut c, wt.clone(), *limit).await?
+        }
+        Command::Mcp(McpCmd::Serve) => {}
     }
     Ok(exit::ExitCode::Success)
 }
