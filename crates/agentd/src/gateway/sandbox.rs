@@ -267,7 +267,12 @@ impl Launcher for DirectLauncher {
         cmd.args(&spec.args)
             .args(self.args.get(&spec.server).into_iter().flatten())
             .env_clear()
-            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            // The caller's PATH: tests run under cargo and in the Nix build
+            // sandbox, which has no /usr/bin.
+            .env(
+                "PATH",
+                std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()),
+            )
             .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.expose())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
