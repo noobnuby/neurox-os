@@ -17,6 +17,7 @@ pkgs.testers.runNixOSTest {
     ];
     neurox.sshKeys = [ keys.snakeOilPublicKey ];
     neurox.agents.claude.enable = false;
+    neurox.agents.codex.enable = false;
   };
 
   nodes.client = { pkgs, ... }: {
