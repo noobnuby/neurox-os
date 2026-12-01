@@ -35,7 +35,7 @@ pub const DISPLAY: u32 = 0;
 /// Screen geometry of Xvfb.
 pub const SCREEN: &str = "1280x800x24";
 /// How long a daemon may take to open its socket.
-const START_TIMEOUT: Duration = Duration::from_secs(15);
+const START_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum DisplayError {

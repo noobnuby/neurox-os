@@ -25,11 +25,11 @@ pub const DEBUG_PORT: u16 = 9222;
 /// The worktree proxy (agentd's `sandbox::PROXY_LISTEN`).
 pub const PROXY: &str = "http://127.0.0.1:3128";
 /// How long a page load may take.
-pub const LOAD_TIMEOUT: Duration = Duration::from_secs(30);
+pub const LOAD_TIMEOUT: Duration = Duration::from_secs(90);
 /// Without a navigation, how long to wait after an action.
 const QUIET: Duration = Duration::from_millis(500);
 /// How long Chromium may take to open its DevTools port.
-const LAUNCH_TIMEOUT: Duration = Duration::from_secs(30);
+const LAUNCH_TIMEOUT: Duration = Duration::from_secs(120);
 /// Most nodes in one snapshot.
 pub const MAX_NODES: usize = 1500;
 
