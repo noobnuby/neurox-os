@@ -200,8 +200,14 @@ mod tests {
                 }
             )
         );
-        assert_ne!(base, fingerprint("abc", b" M a\0", &TreeStat { entries: 4, ..t }));
-        assert_ne!(base, fingerprint("abc", b" M a\0", &TreeStat { bytes: 11, ..t }));
+        assert_ne!(
+            base,
+            fingerprint("abc", b" M a\0", &TreeStat { entries: 4, ..t })
+        );
+        assert_ne!(
+            base,
+            fingerprint("abc", b" M a\0", &TreeStat { bytes: 11, ..t })
+        );
         // Field boundaries matter.
         assert_ne!(fingerprint("ab", b"c", &t), fingerprint("a", b"bc", &t));
     }

@@ -1,12 +1,12 @@
 //! `neurox`: command line client for agentd (docs/spec.md §12).
 
 mod client;
-mod cmd_review;
-mod cmd_snap;
-mod cmd_sys;
 mod cmd_approve;
 mod cmd_project;
+mod cmd_review;
 mod cmd_secret;
+mod cmd_snap;
+mod cmd_sys;
 mod cmd_usage;
 mod format;
 mod terminal;
@@ -200,7 +200,10 @@ enum ApproveCmd {
 enum PolicyCmd {
     Get,
     /// e.g. `set git_push ask`
-    Set { kind: String, decision: String },
+    Set {
+        kind: String,
+        decision: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -240,8 +243,12 @@ enum NetworkCmd {
 #[derive(Debug, Subcommand)]
 enum SecretCmd {
     /// Store a secret (value from a hidden prompt or stdin).
-    Set { name: String },
-    Rm { name: String },
+    Set {
+        name: String,
+    },
+    Rm {
+        name: String,
+    },
     /// Names only; values never leave agentd.
     List,
 }
@@ -482,7 +489,9 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
                 title,
                 body,
                 draft,
-            } => cmd_review::pr(cli.json, &mut c, name, title.clone(), body.clone(), *draft).await?,
+            } => {
+                cmd_review::pr(cli.json, &mut c, name, title.clone(), body.clone(), *draft).await?
+            }
             ReviewCmd::Merge { resolve, name } => {
                 return cmd_review::merge(cli.json, &mut c, name, *resolve).await;
             }
@@ -490,13 +499,19 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
         Command::Approve(cmd) => match cmd {
             ApproveCmd::List { all } => cmd_approve::list(cli.json, &mut c, *all).await?,
             ApproveCmd::Show { id } => cmd_approve::show(cli.json, &mut c, *id).await?,
-            ApproveCmd::Yes { id, note } => cmd_approve::decide(cli.json, &mut c, *id, true, note.clone()).await?,
-            ApproveCmd::No { id, note } => cmd_approve::decide(cli.json, &mut c, *id, false, note.clone()).await?,
+            ApproveCmd::Yes { id, note } => {
+                cmd_approve::decide(cli.json, &mut c, *id, true, note.clone()).await?
+            }
+            ApproveCmd::No { id, note } => {
+                cmd_approve::decide(cli.json, &mut c, *id, false, note.clone()).await?
+            }
             ApproveCmd::Policy(PolicyCmd::Get) => cmd_approve::policy_get(cli.json, &mut c).await?,
             ApproveCmd::Policy(PolicyCmd::Set { kind, decision }) => {
-                let kind = ApprovalKind::parse(kind).ok_or_else(|| Usage(format!("unknown kind {kind:?}")))?;
-                let decision =
-                    Decision::parse(decision).ok_or_else(|| Usage(format!("expected allow, ask or deny, not {decision:?}")))?;
+                let kind = ApprovalKind::parse(kind)
+                    .ok_or_else(|| Usage(format!("unknown kind {kind:?}")))?;
+                let decision = Decision::parse(decision).ok_or_else(|| {
+                    Usage(format!("expected allow, ask or deny, not {decision:?}"))
+                })?;
                 cmd_approve::policy_set(cli.json, &mut c, kind, decision).await?
             }
         },
@@ -512,7 +527,9 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
                 None => std::env::current_dir()?,
             };
             match (decision, pattern) {
-                (Some(decision), Some(pattern)) => cmd_project::network_set(cli.json, &mut c, repo, pattern, decision).await?,
+                (Some(decision), Some(pattern)) => {
+                    cmd_project::network_set(cli.json, &mut c, repo, pattern, decision).await?
+                }
                 _ => cmd_project::network_list(cli.json, &mut c, repo).await?,
             }
         }

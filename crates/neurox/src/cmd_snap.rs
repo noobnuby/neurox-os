@@ -143,7 +143,12 @@ pub async fn rollback(
 mod tests {
     use super::*;
 
-    fn snap(id: &str, ts: i64, auto: bool, reason: &str) -> Result<SnapshotInfo, Box<dyn std::error::Error>> {
+    fn snap(
+        id: &str,
+        ts: i64,
+        auto: bool,
+        reason: &str,
+    ) -> Result<SnapshotInfo, Box<dyn std::error::Error>> {
         Ok(SnapshotInfo {
             id: id.to_owned(),
             worktree: WtName::parse("login-fix")?,

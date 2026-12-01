@@ -410,7 +410,7 @@ impl Daemon {
 
     // ------------------------------------------------------------- start
 
-    async fn start_proxy(&self, name: &WtName) -> Result<(), RpcError> {
+    async fn start_proxy(self: &Arc<Self>, name: &WtName) -> Result<(), RpcError> {
         use std::os::unix::fs::PermissionsExt as _;
         let id = name.id();
         if let Some(handle) = self.lock_map(&self.proxies)?.remove(&id) {

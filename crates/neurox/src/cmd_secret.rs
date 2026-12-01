@@ -1,6 +1,8 @@
 //! `neurox secret set|rm|list`. Values go to agentd and never come back.
 
-use neurox_core::api::{Secret, SecretInfo, SecretList, SecretRef, SecretRm, SecretSet, SecretSetParams};
+use neurox_core::api::{
+    Secret, SecretInfo, SecretList, SecretRef, SecretRm, SecretSet, SecretSetParams,
+};
 
 use crate::Client;
 
@@ -20,7 +22,10 @@ pub async fn set(json: bool, c: &mut Client, name: &str, value: String) -> anyho
 }
 
 pub async fn rm(json: bool, c: &mut Client, name: &str) -> anyhow::Result<()> {
-    c.call::<SecretRm>(SecretRef { name: name.to_owned() }).await?;
+    c.call::<SecretRm>(SecretRef {
+        name: name.to_owned(),
+    })
+    .await?;
     if json {
         crate::print_json(&serde_json::json!({ "removed": name }))
     } else {

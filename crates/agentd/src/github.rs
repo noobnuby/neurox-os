@@ -76,8 +76,7 @@ fn valid_segment(s: &str) -> bool {
     !s.is_empty()
         && s != "."
         && s != ".."
-        && s
-            .chars()
+        && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
@@ -120,7 +119,11 @@ pub fn scrub(text: &str, token: &Secret) -> String {
 /// without spaces, quotes or backslashes (GitHub tokens are `[A-Za-z0-9_]`).
 fn check_token(token: &Secret) -> Result<(), RpcError> {
     let t = token.expose();
-    if t.is_empty() || !t.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\') {
+    if t.is_empty()
+        || !t
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
+    {
         return Err(failed(
             "GITHUB_TOKEN is malformed (empty, or contains spaces, quotes or control characters)",
         ));
@@ -216,14 +219,18 @@ pub async fn push(git: &Git, rec: &WtRecord, token: Option<&Secret>) -> Result<(
     cmd.args(["push", "origin", &refspec]);
     if let Some(token) = token {
         check_token(token)?;
-        let url = git.out(dir, &["remote", "get-url", "--push", "origin"]).await?;
+        let url = git
+            .out(dir, &["remote", "get-url", "--push", "origin"])
+            .await?;
         match http_prefix(&url) {
             Some(prefix) => {
                 cmd.env("GIT_CONFIG_COUNT", "1")
                     .env("GIT_CONFIG_KEY_0", format!("http.{prefix}.extraHeader"))
                     .env("GIT_CONFIG_VALUE_0", basic_auth_header(token));
             }
-            None => tracing::debug!(branch = %branch, "origin is not http(s); pushing without the token"),
+            None => {
+                tracing::debug!(branch = %branch, "origin is not http(s); pushing without the token")
+            }
         }
     }
     cmd.env("GIT_TERMINAL_PROMPT", "0")
@@ -239,7 +246,10 @@ pub async fn push(git: &Git, rec: &WtRecord, token: Option<&Secret>) -> Result<(
             Some(t) => scrub(&stderr, t),
             None => stderr.into_owned(),
         };
-        return Err(failed(format!("git push origin {branch} failed: {}", stderr.trim())));
+        return Err(failed(format!(
+            "git push origin {branch} failed: {}",
+            stderr.trim()
+        )));
     }
     tracing::info!(branch = %branch, worktree = %rec.info.name, "pushed to origin");
     Ok(())
@@ -390,11 +400,10 @@ async fn curl_post(
             cmd.env(key, value);
         }
     }
-    let mut child = cmd.spawn().map_err(|e| failed(format!("running curl: {e}")))?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| failed("curl: no stdin"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| failed(format!("running curl: {e}")))?;
+    let mut stdin = child.stdin.take().ok_or_else(|| failed("curl: no stdin"))?;
     let config = curl_config(token);
     let written = stdin.write_all(config.as_bytes()).await;
     drop(config);
@@ -443,12 +452,17 @@ pub async fn create_pr(
     let title = match title.map(str::trim).filter(|t| !t.is_empty()) {
         Some(t) => t.to_owned(),
         None => {
-            git.out(repo, &["log", "-1", "--format=%s", &format!("refs/heads/{branch}")])
-                .await?
+            git.out(
+                repo,
+                &["log", "-1", "--format=%s", &format!("refs/heads/{branch}")],
+            )
+            .await?
         }
     };
     if title.is_empty() {
-        return Err(failed("no pull request title and the last commit has no subject"));
+        return Err(failed(
+            "no pull request title and the last commit has no subject",
+        ));
     }
     push(git, rec, Some(token)).await?;
     let endpoint = format!(

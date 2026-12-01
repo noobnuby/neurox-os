@@ -3,8 +3,8 @@
 //! OWNER: M3 subagent "approvals" (human-readable output).
 
 use neurox_core::api::{
-    Approval, ApprovalDecideParams, ApprovalKind, ApprovalRef, ApproveList, ApproveListParams, ApproveNo,
-    ApprovePolicyGet, ApprovePolicySet, ApproveShow, ApproveYes, Decision, PolicyEntry,
+    Approval, ApprovalDecideParams, ApprovalKind, ApprovalRef, ApproveList, ApproveListParams,
+    ApproveNo, ApprovePolicyGet, ApprovePolicySet, ApproveShow, ApproveYes, Decision, PolicyEntry,
 };
 
 use crate::format::{duration, timestamp};
@@ -31,7 +31,13 @@ pub async fn show(json: bool, c: &mut Client, id: i64) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn decide(json: bool, c: &mut Client, id: i64, approve: bool, note: Option<String>) -> anyhow::Result<()> {
+pub async fn decide(
+    json: bool,
+    c: &mut Client,
+    id: i64,
+    approve: bool,
+    note: Option<String>,
+) -> anyhow::Result<()> {
     let params = ApprovalDecideParams { id, note };
     let item = if approve {
         c.call::<ApproveYes>(params).await?
@@ -54,8 +60,15 @@ pub async fn policy_get(json: bool, c: &mut Client) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn policy_set(json: bool, c: &mut Client, kind: ApprovalKind, decision: Decision) -> anyhow::Result<()> {
-    let entry = c.call::<ApprovePolicySet>(PolicyEntry { kind, decision }).await?;
+pub async fn policy_set(
+    json: bool,
+    c: &mut Client,
+    kind: ApprovalKind,
+    decision: Decision,
+) -> anyhow::Result<()> {
+    let entry = c
+        .call::<ApprovePolicySet>(PolicyEntry { kind, decision })
+        .await?;
     if json {
         return crate::print_json(&entry);
     }
@@ -101,7 +114,9 @@ fn shorten(text: &str, max: usize) -> String {
 }
 
 fn worktree(a: &Approval) -> String {
-    a.worktree.as_ref().map_or_else(|| "-".to_owned(), ToString::to_string)
+    a.worktree
+        .as_ref()
+        .map_or_else(|| "-".to_owned(), ToString::to_string)
 }
 
 /// `approve list`: `ID  KIND  WORKTREE  AGE  SUMMARY` (with `--all` also
@@ -131,7 +146,10 @@ fn list_table(items: &[Approval], all: bool, now: i64) -> String {
         })
         .collect();
     if all {
-        table(&["ID", "KIND", "WORKTREE", "AGE", "STATUS", "SUMMARY"], &rows)
+        table(
+            &["ID", "KIND", "WORKTREE", "AGE", "STATUS", "SUMMARY"],
+            &rows,
+        )
     } else {
         table(&["ID", "KIND", "WORKTREE", "AGE", "SUMMARY"], &rows)
     }
@@ -187,7 +205,11 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    fn approval(id: i64, wt: Option<&str>, summary: &str) -> Result<Approval, Box<dyn std::error::Error>> {
+    fn approval(
+        id: i64,
+        wt: Option<&str>,
+        summary: &str,
+    ) -> Result<Approval, Box<dyn std::error::Error>> {
         Ok(Approval {
             id,
             worktree: wt.map(WtName::parse).transpose()?,
@@ -219,10 +241,16 @@ mod tests {
         let text = list_table(&items, false, 1000 + 125);
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines[0], "ID   KIND      WORKTREE   AGE  SUMMARY");
-        assert_eq!(lines[1], "#3   git_push  login-fix  2m   push neurox/login-fix to origin");
+        assert_eq!(
+            lines[1],
+            "#3   git_push  login-fix  2m   push neurox/login-fix to origin"
+        );
         assert_eq!(lines[2], "#12  git_push  -          2m   line one…");
         let all = list_table(&items, true, 1000);
-        assert!(all.starts_with("ID   KIND      WORKTREE   AGE  STATUS   SUMMARY\n"), "{all}");
+        assert!(
+            all.starts_with("ID   KIND      WORKTREE   AGE  STATUS   SUMMARY\n"),
+            "{all}"
+        );
         Ok(())
     }
 
@@ -266,8 +294,14 @@ mod tests {
     #[test]
     fn policy_table_lists_kinds() {
         let entries = [
-            PolicyEntry { kind: ApprovalKind::GitPush, decision: Decision::Ask },
-            PolicyEntry { kind: ApprovalKind::SystemChange, decision: Decision::Deny },
+            PolicyEntry {
+                kind: ApprovalKind::GitPush,
+                decision: Decision::Ask,
+            },
+            PolicyEntry {
+                kind: ApprovalKind::SystemChange,
+                decision: Decision::Deny,
+            },
         ];
         assert_eq!(
             policy_table(&entries),

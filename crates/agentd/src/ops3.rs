@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use neurox_core::agent_api::{ApprovalAnswer, ApprovalRequest, PrCreateParams};
 use neurox_core::api::{
-    error_code, Approval, ApprovalKind, ApprovalStatus, Decision, MergeResult, NetworkRule, PolicyEntry,
-    PrInfo, ReviewMergeParams, ReviewPrParams, Secret, SecretInfo, WtStatus,
+    error_code, Approval, ApprovalKind, ApprovalStatus, Decision, MergeResult, NetworkRule,
+    PolicyEntry, PrInfo, ReviewMergeParams, ReviewPrParams, Secret, SecretInfo, WtStatus,
 };
 use neurox_core::names::WtName;
 use neurox_core::rpc::RpcError;
@@ -47,7 +47,11 @@ impl Drop for PendingGuard {
 }
 
 fn denied(a: &Approval) -> RpcError {
-    let note = a.note.as_deref().map(|n| format!(" ({n})")).unwrap_or_default();
+    let note = a
+        .note
+        .as_deref()
+        .map(|n| format!(" ({n})"))
+        .unwrap_or_default();
     let mut e = RpcError::new(
         error_code::APPROVAL_DENIED,
         format!("request #{} was {}{note}: {}", a.id, a.status, a.summary),
@@ -62,15 +66,20 @@ impl Daemon {
     /// Applies the policy for `req.kind`; for `ask`, queues the request,
     /// marks the worktree `waiting_approval` and waits for a human.
     /// `Err(APPROVAL_DENIED)` unless approved.
-    pub(crate) async fn gate(self: &Arc<Self>, req: NewApproval, timeout: Duration) -> Result<Approval, RpcError> {
+    pub(crate) async fn gate(
+        self: &Arc<Self>,
+        req: NewApproval,
+        timeout: Duration,
+    ) -> Result<Approval, RpcError> {
         match self.approvals.policy(req.kind)? {
-            Decision::Allow => self
-                .approvals
-                .record(req, ApprovalStatus::Approved, Some("allowed by policy")),
+            Decision::Allow => {
+                self.approvals
+                    .record(req, ApprovalStatus::Approved, Some("allowed by policy"))
+            }
             Decision::Deny => {
-                let a = self
-                    .approvals
-                    .record(req, ApprovalStatus::Denied, Some("denied by policy"))?;
+                let a =
+                    self.approvals
+                        .record(req, ApprovalStatus::Denied, Some("denied by policy"))?;
                 Err(denied(&a))
             }
             Decision::Ask => {
@@ -112,7 +121,10 @@ impl Daemon {
 
     /// `running` ↔ `waiting_approval` while requests of the worktree pend.
     fn set_waiting(&self, name: &WtName, waiting: bool) {
-        let Ok(rec) = self.db().and_then(|db| db.get(name).map_err(RpcError::from)) else {
+        let Ok(rec) = self
+            .db()
+            .and_then(|db| db.get(name).map_err(RpcError::from))
+        else {
             return;
         };
         let pending = self.approvals.pending_count(name).unwrap_or(0);
@@ -148,8 +160,16 @@ impl Daemon {
         })
     }
 
-    async fn network_decision(self: &Arc<Self>, name: &WtName, host: &str, port: u16) -> proxy::Decision {
-        let project = match self.db().and_then(|db| db.get(name).map_err(RpcError::from)) {
+    async fn network_decision(
+        self: &Arc<Self>,
+        name: &WtName,
+        host: &str,
+        port: u16,
+    ) -> proxy::Decision {
+        let project = match self
+            .db()
+            .and_then(|db| db.get(name).map_err(RpcError::from))
+        {
             Ok(rec) => rec.info.repo,
             Err(e) => return proxy::Decision::Deny(e.message),
         };
@@ -158,7 +178,9 @@ impl Daemon {
             .decide(&project, host, &self.policy, self.cfg.network.default)
         {
             Decision::Allow => proxy::Decision::Allow(format!("{host} is allowed")),
-            Decision::Deny => proxy::Decision::Deny(format!("{host} is denied by the network policy")),
+            Decision::Deny => {
+                proxy::Decision::Deny(format!("{host} is denied by the network policy"))
+            }
             Decision::Ask => {
                 let req = NewApproval {
                     worktree: Some(name.clone()),
@@ -197,7 +219,12 @@ impl Daemon {
         self.approvals.get(id)
     }
 
-    pub fn approve_decide(&self, id: i64, approve: bool, note: Option<String>) -> Result<Approval, RpcError> {
+    pub fn approve_decide(
+        &self,
+        id: i64,
+        approve: bool,
+        note: Option<String>,
+    ) -> Result<Approval, RpcError> {
         let a = self.approvals.decide(id, approve, note)?;
         tracing::info!(id, status = %a.status, "approval decided");
         Ok(a)
@@ -214,20 +241,31 @@ impl Daemon {
     // ------------------------------------------------------------- secrets
 
     pub fn secret_set(&self, name: &str, value: &Secret) -> Result<SecretInfo, RpcError> {
-        crate::secrets::SecretStore::validate_name(name).map_err(|e| api_err(RpcError::INVALID_PARAMS, e))?;
+        crate::secrets::SecretStore::validate_name(name)
+            .map_err(|e| api_err(RpcError::INVALID_PARAMS, e))?;
         if value.expose().is_empty() {
             return Err(api_err(RpcError::INVALID_PARAMS, "empty secret"));
         }
-        let info = self.secrets.set(name, value).map_err(io_failed("storing secret"))?;
+        let info = self
+            .secrets
+            .set(name, value)
+            .map_err(io_failed("storing secret"))?;
         tracing::info!(name, "secret stored");
         Ok(info)
     }
 
     pub fn secret_rm(&self, name: &str) -> Result<(), RpcError> {
-        if self.secrets.delete(name).map_err(io_failed("removing secret"))? {
+        if self
+            .secrets
+            .delete(name)
+            .map_err(io_failed("removing secret"))?
+        {
             Ok(())
         } else {
-            Err(api_err(error_code::NOT_FOUND, format!("no secret named {name}")))
+            Err(api_err(
+                error_code::NOT_FOUND,
+                format!("no secret named {name}"),
+            ))
         }
     }
 
@@ -238,7 +276,11 @@ impl Daemon {
     // ---------------------------------------------------- project network
 
     async fn project_root(&self, repo: &std::path::Path) -> Result<std::path::PathBuf, RpcError> {
-        Ok(self.git.out(repo, &["rev-parse", "--show-toplevel"]).await?.into())
+        Ok(self
+            .git
+            .out(repo, &["rev-parse", "--show-toplevel"])
+            .await?
+            .into())
     }
 
     pub async fn project_network_set(
@@ -247,12 +289,16 @@ impl Daemon {
         pattern: &str,
         decision: Decision,
     ) -> Result<NetworkRule, RpcError> {
-        let pattern = crate::netrules::validate_pattern(pattern).map_err(|e| api_err(RpcError::INVALID_PARAMS, e))?;
+        let pattern = crate::netrules::validate_pattern(pattern)
+            .map_err(|e| api_err(RpcError::INVALID_PARAMS, e))?;
         let project = self.project_root(repo).await?;
         self.netrules.set(&project, &pattern, decision)
     }
 
-    pub async fn project_network_list(&self, repo: &std::path::Path) -> Result<Vec<NetworkRule>, RpcError> {
+    pub async fn project_network_list(
+        &self,
+        repo: &std::path::Path,
+    ) -> Result<Vec<NetworkRule>, RpcError> {
         let project = self.project_root(repo).await?;
         self.netrules.list(&project)
     }
@@ -282,7 +328,10 @@ impl Daemon {
     }
 
     async fn diff_summary(&self, rec: &WtRecord) -> Option<String> {
-        crate::review::diff(&self.git, rec).await.ok().map(|d| d.diff)
+        crate::review::diff(&self.git, rec)
+            .await
+            .ok()
+            .map(|d| d.diff)
     }
 
     pub async fn review_pr(self: &Arc<Self>, p: ReviewPrParams) -> Result<PrInfo, RpcError> {
@@ -292,7 +341,10 @@ impl Daemon {
         self.user_approved(NewApproval {
             worktree: Some(p.name.clone()),
             kind: ApprovalKind::PrCreate,
-            summary: format!("push {} and open a pull request into {base}", rec.info.branch),
+            summary: format!(
+                "push {} and open a pull request into {base}",
+                rec.info.branch
+            ),
             reason: "neurox review pr".to_owned(),
             permissions: vec![GITHUB_TOKEN.to_owned()],
             details: self.diff_summary(&rec).await,
@@ -309,12 +361,19 @@ impl Daemon {
             p.draft,
         )
         .await?;
-        self.db()?
-            .add_event(&p.name, util::now(), "pr", &format!("pull request {}", pr.url))?;
+        self.db()?.add_event(
+            &p.name,
+            util::now(),
+            "pr",
+            &format!("pull request {}", pr.url),
+        )?;
         Ok(pr)
     }
 
-    pub async fn review_merge(self: &Arc<Self>, p: ReviewMergeParams) -> Result<MergeResult, RpcError> {
+    pub async fn review_merge(
+        self: &Arc<Self>,
+        p: ReviewMergeParams,
+    ) -> Result<MergeResult, RpcError> {
         let rec = self.db()?.get(&p.name)?;
         let base = self.base_branch(&rec).await?;
         self.user_approved(NewApproval {
@@ -333,10 +392,18 @@ impl Daemon {
                 result.conflicts.join(", ")
             );
             self.send(&p.name, message).await?;
-            result.message = format!("{} — asked the agent to resolve the conflicts", result.message);
+            result.message = format!(
+                "{} — asked the agent to resolve the conflicts",
+                result.message
+            );
         }
-        let event = if result.merged { "merged" } else { "merge_conflict" };
-        self.db()?.add_event(&p.name, util::now(), event, &result.message)?;
+        let event = if result.merged {
+            "merged"
+        } else {
+            "merge_conflict"
+        };
+        self.db()?
+            .add_event(&p.name, util::now(), event, &result.message)?;
         Ok(result)
     }
 
@@ -379,7 +446,11 @@ impl Daemon {
         })
     }
 
-    pub(crate) async fn agent_push(self: &Arc<Self>, name: &WtName, reason: String) -> Result<ApprovalAnswer, RpcError> {
+    pub(crate) async fn agent_push(
+        self: &Arc<Self>,
+        name: &WtName,
+        reason: String,
+    ) -> Result<ApprovalAnswer, RpcError> {
         let rec = self.db()?.get(name)?;
         let a = self
             .gate(
@@ -395,9 +466,13 @@ impl Daemon {
                 AGENT_WAIT,
             )
             .await?;
-        let token = self.secrets.get(GITHUB_TOKEN).map_err(io_failed("reading GITHUB_TOKEN"))?;
+        let token = self
+            .secrets
+            .get(GITHUB_TOKEN)
+            .map_err(io_failed("reading GITHUB_TOKEN"))?;
         crate::github::push(&self.git, &rec, token.as_ref()).await?;
-        self.db()?.add_event(name, util::now(), "push", &a.summary)?;
+        self.db()?
+            .add_event(name, util::now(), "push", &a.summary)?;
         Ok(ApprovalAnswer {
             id: a.id,
             status: a.status,
@@ -405,7 +480,11 @@ impl Daemon {
         })
     }
 
-    pub(crate) async fn agent_pr_create(self: &Arc<Self>, name: &WtName, p: PrCreateParams) -> Result<PrInfo, RpcError> {
+    pub(crate) async fn agent_pr_create(
+        self: &Arc<Self>,
+        name: &WtName,
+        p: PrCreateParams,
+    ) -> Result<PrInfo, RpcError> {
         let rec = self.db()?.get(name)?;
         let token = self.github_token()?;
         let base = self.base_branch(&rec).await?;
@@ -413,7 +492,10 @@ impl Daemon {
             NewApproval {
                 worktree: Some(name.clone()),
                 kind: ApprovalKind::PrCreate,
-                summary: format!("open a pull request \"{}\" from {} into {base}", p.title, rec.info.branch),
+                summary: format!(
+                    "open a pull request \"{}\" from {} into {base}",
+                    p.title, rec.info.branch
+                ),
                 reason: p.body.chars().take(2000).collect(),
                 permissions: vec![GITHUB_TOKEN.to_owned()],
                 details: self.diff_summary(&rec).await,
@@ -433,7 +515,8 @@ impl Daemon {
             p.draft,
         )
         .await?;
-        self.db()?.add_event(name, util::now(), "pr", &format!("pull request {}", pr.url))?;
+        self.db()?
+            .add_event(name, util::now(), "pr", &format!("pull request {}", pr.url))?;
         Ok(pr)
     }
 }

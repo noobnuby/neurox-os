@@ -268,12 +268,17 @@ impl Snapshots {
             }
         }
 
-        let head = git.out(checkout, &["rev-parse", "--verify", "HEAD"]).await?;
+        let head = git
+            .out(checkout, &["rev-parse", "--verify", "HEAD"])
+            .await?;
         let head_ref = parse_head_ref(
             &git.out(checkout, &["rev-parse", "--symbolic-full-name", "HEAD"])
                 .await?,
         );
-        let git_dir = PathBuf::from(git.out(checkout, &["rev-parse", "--absolute-git-dir"]).await?);
+        let git_dir = PathBuf::from(
+            git.out(checkout, &["rev-parse", "--absolute-git-dir"])
+                .await?,
+        );
         let fp = self.fingerprint(git, checkout, &head).await;
 
         let decision = fingerprint::decide(
@@ -428,7 +433,10 @@ impl Snapshots {
         }
 
         // 3. The index, in the per-worktree git dir.
-        let git_dir = PathBuf::from(git.out(checkout, &["rev-parse", "--absolute-git-dir"]).await?);
+        let git_dir = PathBuf::from(
+            git.out(checkout, &["rev-parse", "--absolute-git-dir"])
+                .await?,
+        );
         let index = git_dir.join("index");
         match index_copy {
             Some(data) => {
@@ -459,7 +467,9 @@ mod tests {
         let taken = ["5-1", "5-2"];
         assert_eq!(next_id(5, |id| taken.contains(&id)), "5-3");
         assert!(is_valid_id("1700000000-12"));
-        for bad in ["", "-", "1-", "-1", "1", "a-1", "1-b", "../1-1", "1-1/..", "1-1-1"] {
+        for bad in [
+            "", "-", "1-", "-1", "1", "a-1", "1-b", "../1-1", "1-1/..", "1-1-1",
+        ] {
             assert!(!is_valid_id(bad), "{bad:?}");
         }
     }
@@ -490,13 +500,7 @@ mod tests {
         );
         assert_eq!(
             s(rsync_argv(Path::new("/s/a/1-1"), Path::new("/w/a/"))),
-            [
-                "-aHAX",
-                "--delete",
-                "--numeric-ids",
-                "/s/a/1-1/",
-                "/w/a/"
-            ]
+            ["-aHAX", "--delete", "--numeric-ids", "/s/a/1-1/", "/w/a/"]
         );
     }
 
@@ -528,7 +532,10 @@ mod tests {
         write_atomic(&path, b"one", 0o600)?;
         write_atomic(&path, b"two", 0o600)?;
         assert_eq!(std::fs::read(&path)?, b"two");
-        assert_eq!(std::fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&path)?.permissions().mode() & 0o777,
+            0o600
+        );
         Ok(())
     }
 

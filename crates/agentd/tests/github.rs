@@ -70,12 +70,14 @@ async fn setup() -> Result<Setup, Box<dyn std::error::Error>> {
     };
     let origin_s = origin.to_str().ok_or("non-UTF-8 temp path")?;
     let wt_s = wt.to_str().ok_or("non-UTF-8 temp path")?;
-    git.out(tmp.path(), &["init", "-q", "--bare", origin_s]).await?;
+    git.out(tmp.path(), &["init", "-q", "--bare", origin_s])
+        .await?;
     std::fs::write(src.join("a.txt"), "one\ntwo\nthree\n")?;
     git.out(&src, &["init", "-q"]).await?;
     git.out(&src, &["add", "."]).await?;
     git.out(&src, &["commit", "-q", "-m", "base"]).await?;
-    git.out(&src, &["remote", "add", "origin", origin_s]).await?;
+    git.out(&src, &["remote", "add", "origin", origin_s])
+        .await?;
     git.out(&src, &["push", "-q", "origin", "main"]).await?;
     git.out(&src, &["worktree", "add", "-q", "-b", "neurox/t", wt_s])
         .await?;
@@ -115,7 +117,9 @@ async fn push_without_token_reaches_local_remote() -> TestResult {
     let s = setup().await?;
     let head = s.commit(s.wt(), "b.txt", "bee\n", "add b").await?;
     github::push(&s.git, &s.rec, None).await?;
-    let remote = s.git(&s.origin, &["rev-parse", "refs/heads/neurox/t"]).await?;
+    let remote = s
+        .git(&s.origin, &["rev-parse", "refs/heads/neurox/t"])
+        .await?;
     assert_eq!(remote, head);
     Ok(())
 }
@@ -126,7 +130,9 @@ async fn push_with_token_to_non_http_remote_ignores_token() -> TestResult {
     let head = s.commit(s.wt(), "b.txt", "bee\n", "add b").await?;
     let token = Secret::new("ghp_testtoken123");
     github::push(&s.git, &s.rec, Some(&token)).await?;
-    let remote = s.git(&s.origin, &["rev-parse", "refs/heads/neurox/t"]).await?;
+    let remote = s
+        .git(&s.origin, &["rev-parse", "refs/heads/neurox/t"])
+        .await?;
     assert_eq!(remote, head);
     Ok(())
 }
@@ -145,7 +151,11 @@ async fn push_failure_does_not_reveal_token() -> TestResult {
         Ok(()) => return Err("push to a closed port succeeded".into()),
         Err(e) => e,
     };
-    assert!(!err.message.contains("ghp_secretvalue987"), "{}", err.message);
+    assert!(
+        !err.message.contains("ghp_secretvalue987"),
+        "{}",
+        err.message
+    );
     let basic = github::base64(b"x-access-token:ghp_secretvalue987");
     assert!(!err.message.contains(&basic), "{}", err.message);
     Ok(())
@@ -158,7 +168,10 @@ async fn malformed_token_is_refused_before_running_git() -> TestResult {
     assert!(github::push(&s.git, &s.rec, Some(&token)).await.is_err());
     let remote = s
         .git
-        .out(&s.origin, &["rev-parse", "-q", "--verify", "refs/heads/neurox/t"])
+        .out(
+            &s.origin,
+            &["rev-parse", "-q", "--verify", "refs/heads/neurox/t"],
+        )
         .await;
     assert!(remote.is_err(), "branch was pushed: {remote:?}");
     Ok(())
@@ -261,7 +274,10 @@ async fn merge_untracked_files_do_not_block() -> TestResult {
     std::fs::write(s.main().join("notes.txt"), "scratch\n")?;
     let result = github::merge(&s.git, &s.rec, "main").await?;
     assert!(result.merged, "{result:?}");
-    assert_eq!(std::fs::read_to_string(s.main().join("notes.txt"))?, "scratch\n");
+    assert_eq!(
+        std::fs::read_to_string(s.main().join("notes.txt"))?,
+        "scratch\n"
+    );
     Ok(())
 }
 
@@ -373,7 +389,10 @@ fn scrub_removes_raw_and_encoded_token() {
     let clean = github::scrub(&text, &token);
     assert!(!clean.contains("ghp_abc123"), "{clean}");
     assert!(!clean.contains(&basic), "{clean}");
-    assert!(clean.contains("fatal:") && clean.ends_with("; ok"), "{clean}");
+    assert!(
+        clean.contains("fatal:") && clean.ends_with("; ok"),
+        "{clean}"
+    );
     assert_eq!(github::scrub("nothing", &Secret::new("")), "nothing");
 }
 
@@ -413,7 +432,10 @@ fn split_status_reads_curl_write_out() {
         github::split_status("{\"a\":1}\n201"),
         Some((201, "{\"a\":1}"))
     );
-    assert_eq!(github::split_status("line\nbody\n422"), Some((422, "line\nbody")));
+    assert_eq!(
+        github::split_status("line\nbody\n422"),
+        Some((422, "line\nbody"))
+    );
     assert_eq!(github::split_status("\n000"), Some((0, "")));
     assert_eq!(github::split_status("no status"), None);
 }

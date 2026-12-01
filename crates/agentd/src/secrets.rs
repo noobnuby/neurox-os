@@ -107,7 +107,9 @@ impl SecretStore {
         if ok {
             Ok(())
         } else {
-            Err(format!("invalid secret name {name:?} (use e.g. GITHUB_TOKEN)"))
+            Err(format!(
+                "invalid secret name {name:?} (use e.g. GITHUB_TOKEN)"
+            ))
         }
     }
 
@@ -226,7 +228,9 @@ impl SecretStore {
                 tracing::info!(path = %path.display(), "created secret store master key");
                 Ok(key)
             }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => key_from_bytes(std::fs::read(path)?),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                key_from_bytes(std::fs::read(path)?)
+            }
             Err(e) => Err(e),
         }
     }
@@ -240,7 +244,11 @@ impl SecretStore {
             };
             for entry in entries {
                 let entry = entry?;
-                if entry.file_name().to_str().is_some_and(|n| n.ends_with(".enc")) {
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.ends_with(".enc"))
+                {
                     return Ok(true);
                 }
             }
@@ -282,9 +290,8 @@ impl SecretStore {
             Err(e) => return Err(e),
         };
         let key = self.key()?;
-        let plain = open(&key, &kind.aad(name), &data).map_err(|e| {
-            invalid_data(format!("secret {}/{name}: {e}", kind.dir()))
-        })?;
+        let plain = open(&key, &kind.aad(name), &data)
+            .map_err(|e| invalid_data(format!("secret {}/{name}: {e}", kind.dir())))?;
         let text = std::str::from_utf8(&plain)
             .map_err(|_| invalid_data(format!("secret {}/{name} is not UTF-8", kind.dir())))?;
         Ok(Some(Secret::new(text)))
@@ -307,7 +314,10 @@ impl SecretStore {
             self.write_enc(Kind::Agent, agent, text)?;
         }
         shred(&plain)?;
-        tracing::info!(agent, "moved plaintext agent credential into the encrypted store");
+        tracing::info!(
+            agent,
+            "moved plaintext agent credential into the encrypted store"
+        );
         Ok(())
     }
 
@@ -339,14 +349,21 @@ enum OpenError {
 }
 
 fn cipher(key: &Key) -> io::Result<XChaCha20Poly1305> {
-    XChaCha20Poly1305::new_from_slice(&key[..]).map_err(|_| invalid_data("master key has the wrong length"))
+    XChaCha20Poly1305::new_from_slice(&key[..])
+        .map_err(|_| invalid_data("master key has the wrong length"))
 }
 
 fn seal(key: &Key, aad: &[u8], plaintext: &[u8]) -> io::Result<Vec<u8>> {
     let mut nonce = [0u8; NONCE_LEN];
     random(&mut nonce)?;
     let ciphertext = cipher(key)?
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: plaintext, aad })
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
         .map_err(|_| io::Error::other("encryption failed"))?;
     let mut out = Vec::with_capacity(1 + NONCE_LEN + ciphertext.len());
     out.push(FORMAT_VERSION);
@@ -368,7 +385,13 @@ fn open(key: &Key, aad: &[u8], data: &[u8]) -> Result<Zeroizing<Vec<u8>>, OpenEr
     let (nonce, ciphertext) = rest.split_at(NONCE_LEN);
     let cipher = cipher(key).map_err(|_| OpenError::Auth)?;
     cipher
-        .decrypt(XNonce::from_slice(nonce), Payload { msg: ciphertext, aad })
+        .decrypt(
+            XNonce::from_slice(nonce),
+            Payload {
+                msg: ciphertext,
+                aad,
+            },
+        )
         .map(Zeroizing::new)
         .map_err(|_| OpenError::Auth)
 }
@@ -395,7 +418,9 @@ fn random(buf: &mut [u8]) -> io::Result<()> {
 /// Agent adapter names: `[a-z0-9][a-z0-9_-]{0,63}` (no path separators).
 fn valid_agent(agent: &str) -> bool {
     let mut chars = agent.chars();
-    chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
         && agent.len() <= 64
 }
@@ -512,9 +537,15 @@ mod tests {
         let info = store.set("GITHUB_TOKEN", &Secret::new("ghp_abc"))?;
         assert_eq!(info.name, "GITHUB_TOKEN");
         assert!(info.updated_at > 0);
-        assert_eq!(exposed(store.get("GITHUB_TOKEN")?).as_deref(), Some("ghp_abc"));
+        assert_eq!(
+            exposed(store.get("GITHUB_TOKEN")?).as_deref(),
+            Some("ghp_abc")
+        );
         store.set("GITHUB_TOKEN", &Secret::new("ghp_def"))?;
-        assert_eq!(exposed(store.get("GITHUB_TOKEN")?).as_deref(), Some("ghp_def"));
+        assert_eq!(
+            exposed(store.get("GITHUB_TOKEN")?).as_deref(),
+            Some("ghp_def")
+        );
         // Agent and named namespaces are separate.
         assert!(store.load("claude")?.is_none());
         assert!(store.delete("GITHUB_TOKEN")?);
@@ -537,7 +568,9 @@ mod tests {
         let named = std::fs::read(dir.path().join("named/API_KEY.enc"))?;
         assert_eq!(mode(&dir.path().join("named/API_KEY.enc"))?, 0o600);
         assert_eq!(named.first(), Some(&FORMAT_VERSION));
-        assert!(!named.windows(b"plain-value".len()).any(|w| w == b"plain-value"));
+        assert!(!named
+            .windows(b"plain-value".len())
+            .any(|w| w == b"plain-value"));
         let agent = std::fs::read(dir.path().join("agents/claude.enc"))?;
         assert!(!agent.windows(b"sk-ant".len()).any(|w| w == b"sk-ant"));
         // No temporary files are left behind.
@@ -688,7 +721,11 @@ mod tests {
             *last ^= 0xff;
         }
         std::fs::write(&path, &data)?;
-        let msg = store.get("TOKEN").err().map(|e| e.to_string()).unwrap_or_default();
+        let msg = store
+            .get("TOKEN")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
         assert!(msg.contains("TOKEN"), "{msg}");
         assert!(!msg.contains("very-secret"), "{msg}");
         Ok(())
@@ -702,12 +739,18 @@ mod tests {
         std::fs::write(agents.join("claude"), "sk-ant-old\n")?;
         let store = SecretStore::new(dir.path());
         assert!(store.exists("claude"));
-        assert_eq!(exposed(store.load("claude")?).as_deref(), Some("sk-ant-old"));
+        assert_eq!(
+            exposed(store.load("claude")?).as_deref(),
+            Some("sk-ant-old")
+        );
         assert!(!agents.join("claude").exists());
         assert!(agents.join("claude.enc").is_file());
         assert_eq!(mode(&agents)?, 0o700);
         // Read again from the encrypted copy.
-        assert_eq!(exposed(store.load("claude")?).as_deref(), Some("sk-ant-old"));
+        assert_eq!(
+            exposed(store.load("claude")?).as_deref(),
+            Some("sk-ant-old")
+        );
         Ok(())
     }
 
@@ -720,7 +763,10 @@ mod tests {
         let store = SecretStore::new(dir.path());
         store.store("claude", &Secret::new("sk-ant-new"))?;
         assert!(!agents.join("claude").exists());
-        assert_eq!(exposed(store.load("claude")?).as_deref(), Some("sk-ant-new"));
+        assert_eq!(
+            exposed(store.load("claude")?).as_deref(),
+            Some("sk-ant-new")
+        );
 
         std::fs::write(agents.join("codex"), "old")?;
         assert!(store.remove("codex")?);
@@ -736,12 +782,26 @@ mod tests {
         for ok in ["A", "GITHUB_TOKEN", "X1_2", longest.as_str()] {
             assert!(SecretStore::validate_name(ok).is_ok(), "{ok}");
         }
-        for bad in ["", "a", "github_token", "1ABC", "_A", "A-B", "A/B", "../A", "A.enc", too_long.as_str()] {
+        for bad in [
+            "",
+            "a",
+            "github_token",
+            "1ABC",
+            "_A",
+            "A-B",
+            "A/B",
+            "../A",
+            "A.enc",
+            too_long.as_str(),
+        ] {
             assert!(SecretStore::validate_name(bad).is_err(), "{bad}");
         }
         let dir = tempfile::tempdir()?;
         let store = SecretStore::new(dir.path());
-        let err = store.set("../ESCAPE", &Secret::new("v")).err().map(|e| e.kind());
+        let err = store
+            .set("../ESCAPE", &Secret::new("v"))
+            .err()
+            .map(|e| e.kind());
         assert_eq!(err, Some(io::ErrorKind::InvalidInput));
         assert!(store.get("../ESCAPE")?.is_none());
         assert!(!store.delete("../ESCAPE")?);

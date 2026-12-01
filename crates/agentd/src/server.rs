@@ -159,17 +159,29 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
         ReviewComment::NAME => call::<ReviewComment, _, _>(p, |p| d.review_comment(p)).await,
         ReviewPr::NAME => call::<ReviewPr, _, _>(p, |p| d.review_pr(p)).await,
         ReviewMerge::NAME => call::<ReviewMerge, _, _>(p, |p| d.review_merge(p)).await,
-        ApproveList::NAME => call::<ApproveList, _, _>(p, |p| async move { d.approve_list(p.all) }).await,
-        ApproveShow::NAME => call::<ApproveShow, _, _>(p, |p| async move { d.approve_show(p.id) }).await,
+        ApproveList::NAME => {
+            call::<ApproveList, _, _>(p, |p| async move { d.approve_list(p.all) }).await
+        }
+        ApproveShow::NAME => {
+            call::<ApproveShow, _, _>(p, |p| async move { d.approve_show(p.id) }).await
+        }
         ApproveYes::NAME => {
-            call::<ApproveYes, _, _>(p, |p| async move { d.approve_decide(p.id, true, p.note) }).await
+            call::<ApproveYes, _, _>(p, |p| async move { d.approve_decide(p.id, true, p.note) })
+                .await
         }
         ApproveNo::NAME => {
-            call::<ApproveNo, _, _>(p, |p| async move { d.approve_decide(p.id, false, p.note) }).await
+            call::<ApproveNo, _, _>(p, |p| async move { d.approve_decide(p.id, false, p.note) })
+                .await
         }
-        ApprovePolicyGet::NAME => call::<ApprovePolicyGet, _, _>(p, |()| async { d.policy_get() }).await,
-        ApprovePolicySet::NAME => call::<ApprovePolicySet, _, _>(p, |p| async move { d.policy_set(p) }).await,
-        SecretSet::NAME => call::<SecretSet, _, _>(p, |p| async move { d.secret_set(&p.name, &p.value) }).await,
+        ApprovePolicyGet::NAME => {
+            call::<ApprovePolicyGet, _, _>(p, |()| async { d.policy_get() }).await
+        }
+        ApprovePolicySet::NAME => {
+            call::<ApprovePolicySet, _, _>(p, |p| async move { d.policy_set(p) }).await
+        }
+        SecretSet::NAME => {
+            call::<SecretSet, _, _>(p, |p| async move { d.secret_set(&p.name, &p.value) }).await
+        }
         SecretRm::NAME => call::<SecretRm, _, _>(p, |p| async move { d.secret_rm(&p.name) }).await,
         SecretList::NAME => call::<SecretList, _, _>(p, |()| async { d.secret_list() }).await,
         ProjectNetworkSet::NAME => {
@@ -179,7 +191,11 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
             .await
         }
         ProjectNetworkList::NAME => {
-            call::<ProjectNetworkList, _, _>(p, |p| async move { d.project_network_list(&p.repo).await }).await
+            call::<ProjectNetworkList, _, _>(
+                p,
+                |p| async move { d.project_network_list(&p.repo).await },
+            )
+            .await
         }
         other => Err(RpcError::new(
             RpcError::METHOD_NOT_FOUND,

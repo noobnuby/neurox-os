@@ -28,11 +28,7 @@ const AUTO: CreateOptions = CreateOptions {
 fn btrfs(args: &[&str]) -> TestResult {
     let out = std::process::Command::new("btrfs").args(args).output()?;
     if !out.status.success() {
-        return Err(format!(
-            "btrfs {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        )
-        .into());
+        return Err(format!("btrfs {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
     }
     Ok(())
 }
@@ -62,7 +58,12 @@ async fn git_state(g: &Git, src: &Path) -> Result<GitState, Box<dyn std::error::
         head: git(g, src, &["rev-parse", "HEAD"]).await?,
         head_ref: git(g, src, &["rev-parse", "--symbolic-full-name", "HEAD"]).await?,
         branch: git(g, src, &["rev-parse", "refs/heads/neurox/t1"]).await?,
-        status: git(g, src, &["status", "--porcelain=v1", "--untracked-files=all"]).await?,
+        status: git(
+            g,
+            src,
+            &["status", "--porcelain=v1", "--untracked-files=all"],
+        )
+        .await?,
         staged: git(g, src, &["diff", "--cached", "--name-status"]).await?,
     })
 }
@@ -76,7 +77,10 @@ async fn create_list_rollback_on_btrfs() -> TestResult {
     let base = PathBuf::from(root).join(format!("snapshot-test-{}", std::process::id()));
     let result = scenario(&base).await;
     // Best-effort cleanup of the subvolumes.
-    for dir in [base.join("state/snapshots/t1"), base.join("state/worktrees")] {
+    for dir in [
+        base.join("state/snapshots/t1"),
+        base.join("state/worktrees"),
+    ] {
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 if entry.path().is_dir() {
@@ -191,16 +195,16 @@ async fn scenario(base: &Path) -> TestResult {
     assert_eq!(s1.head, before.head);
     assert_eq!(s1.reason, "first");
     assert!(!s1.auto);
-    assert!(snaps.path(&name, &s1.id).join("src/target/out.bin").exists());
+    assert!(snaps
+        .path(&name, &s1.id)
+        .join("src/target/out.bin")
+        .exists());
     assert!(snaps.index_path(&name, &s1.id).exists());
     // The snapshot is read-only.
     assert!(std::fs::write(snaps.path(&name, &s1.id).join("src/x"), "x").is_err());
 
     // Deduplication: the last snapshot is younger than 30 s.
-    assert_eq!(
-        snaps.create(&g, &rec, &wt_dir, "auto", AUTO).await?,
-        None
-    );
+    assert_eq!(snaps.create(&g, &rec, &wt_dir, "auto", AUTO).await?, None);
 
     // The fingerprint is stable and sees ignored build outputs.
     let fp1 = snaps.fingerprint(&g, &src, &s1.head).await.ok_or("no fp")?;
@@ -234,7 +238,10 @@ async fn scenario(base: &Path) -> TestResult {
     assert_eq!(read(&src.join("b.txt"))?, "staged\n");
     assert_eq!(read(&src.join("untracked.txt"))?, "u\n");
     assert!(!src.join("c.txt").exists());
-    assert_eq!(std::fs::read(src.join("target/out.bin"))?, [0u8, 1, 2, 3, 255]);
+    assert_eq!(
+        std::fs::read(src.join("target/out.bin"))?,
+        [0u8, 1, 2, 3, 255]
+    );
     assert_eq!(read(&src.join("target/deep/obj.o"))?, "object\n");
     assert!(!src.join("target/new.bin").exists());
     assert_eq!(read(&wt_dir.join("home/session.log"))?, "s1\n");

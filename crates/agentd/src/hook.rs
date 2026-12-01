@@ -72,7 +72,10 @@ pub enum HookCmd {
 
 /// Exit code for a failed request: 3 when a human denied it (spec §12).
 fn exit_for(e: &anyhow::Error) -> i32 {
-    match e.downcast_ref::<neurox_core::rpc::RpcError>().map(|r| r.code) {
+    match e
+        .downcast_ref::<neurox_core::rpc::RpcError>()
+        .map(|r| r.code)
+    {
         Some(neurox_core::api::error_code::APPROVAL_DENIED) => 3,
         Some(neurox_core::api::error_code::BUDGET_EXCEEDED) => 4,
         _ => 1,
@@ -82,7 +85,10 @@ fn exit_for(e: &anyhow::Error) -> i32 {
 fn report<T: serde::Serialize>(result: anyhow::Result<T>) -> i32 {
     match result {
         Ok(value) => {
-            println!("{}", serde_json::to_string_pretty(&value).unwrap_or_default());
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&value).unwrap_or_default()
+            );
             0
         }
         Err(e) => {
@@ -172,10 +178,12 @@ pub async fn run(cmd: HookCmd) -> i32 {
                 Err(e) => report::<()>(Err(e)),
             }
         }
-        HookCmd::Push { reason } => report(call::<agent_api::Push>(agent_api::PushParams { reason }).await),
-        HookCmd::Pr { title, body, draft } => {
-            report(call::<agent_api::PrCreate>(agent_api::PrCreateParams { title, body, draft }).await)
+        HookCmd::Push { reason } => {
+            report(call::<agent_api::Push>(agent_api::PushParams { reason }).await)
         }
+        HookCmd::Pr { title, body, draft } => report(
+            call::<agent_api::PrCreate>(agent_api::PrCreateParams { title, body, draft }).await,
+        ),
         HookCmd::Context => match call::<Context>(()).await {
             Ok(ctx) => {
                 println!("{}", serde_json::to_string_pretty(&ctx).unwrap_or_default());
@@ -309,7 +317,8 @@ async fn claude_post_tool() {
 fn run_step(command: &str) -> (i32, String) {
     let child = Command::new("sh")
         .arg("-c")
-        .arg(format!("{command} 2>&1"))
+        // Redirect first, so stderr of every part of the command is captured.
+        .arg(format!("exec 2>&1\n{command}"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .spawn();

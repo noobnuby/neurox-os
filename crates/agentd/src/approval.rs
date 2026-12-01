@@ -117,15 +117,21 @@ impl RawRow {
     }
 
     fn into_approval(self) -> Result<Approval, RpcError> {
-        let bad = |what: &str, value: &str| failed(format!("approval #{}: bad {what} {value:?} in database", self.id));
+        let bad = |what: &str, value: &str| {
+            failed(format!(
+                "approval #{}: bad {what} {value:?} in database",
+                self.id
+            ))
+        };
         let worktree = match &self.worktree {
             Some(w) => Some(WtName::parse(w).map_err(|_| bad("worktree", w))?),
             None => None,
         };
         let kind = ApprovalKind::parse(&self.kind).ok_or_else(|| bad("kind", &self.kind))?;
-        let status = ApprovalStatus::parse(&self.status).ok_or_else(|| bad("status", &self.status))?;
-        let permissions: Vec<String> =
-            serde_json::from_str(&self.permissions).map_err(|_| bad("permissions", &self.permissions))?;
+        let status =
+            ApprovalStatus::parse(&self.status).ok_or_else(|| bad("status", &self.status))?;
+        let permissions: Vec<String> = serde_json::from_str(&self.permissions)
+            .map_err(|_| bad("permissions", &self.permissions))?;
         Ok(Approval {
             id: self.id,
             worktree,
@@ -160,7 +166,9 @@ impl Approvals {
 
     fn waiters(&self) -> MutexGuard<'_, HashMap<i64, watch::Sender<ApprovalStatus>>> {
         // The map stays consistent even if a holder panicked.
-        self.waiters.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.waiters
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Tells waiters of `id` (if any) about its new status.
@@ -192,11 +200,20 @@ impl Approvals {
     pub fn policies(&self) -> Result<Vec<PolicyEntry>, RpcError> {
         ApprovalKind::ALL
             .into_iter()
-            .map(|kind| Ok(PolicyEntry { kind, decision: self.policy(kind)? }))
+            .map(|kind| {
+                Ok(PolicyEntry {
+                    kind,
+                    decision: self.policy(kind)?,
+                })
+            })
             .collect()
     }
 
-    pub fn set_policy(&self, kind: ApprovalKind, decision: Decision) -> Result<PolicyEntry, RpcError> {
+    pub fn set_policy(
+        &self,
+        kind: ApprovalKind,
+        decision: Decision,
+    ) -> Result<PolicyEntry, RpcError> {
         self.conn()?
             .execute(
                 "INSERT INTO approval_policy (kind, decision) VALUES (?1, ?2)
@@ -208,7 +225,12 @@ impl Approvals {
         Ok(PolicyEntry { kind, decision })
     }
 
-    fn insert(&self, req: NewApproval, status: ApprovalStatus, note: Option<&str>) -> Result<Approval, RpcError> {
+    fn insert(
+        &self,
+        req: NewApproval,
+        status: ApprovalStatus,
+        note: Option<&str>,
+    ) -> Result<Approval, RpcError> {
         let permissions = serde_json::to_string(&req.permissions)
             .map_err(|e| failed(format!("encoding permissions: {e}")))?;
         let now = util::now();
@@ -251,9 +273,16 @@ impl Approvals {
     }
 
     /// Stores a request that is already decided (by policy or by the user).
-    pub fn record(&self, req: NewApproval, status: ApprovalStatus, note: Option<&str>) -> Result<Approval, RpcError> {
+    pub fn record(
+        &self,
+        req: NewApproval,
+        status: ApprovalStatus,
+        note: Option<&str>,
+    ) -> Result<Approval, RpcError> {
         if status == ApprovalStatus::Pending {
-            return Err(failed("record() needs a decided status; use request() for pending ones"));
+            return Err(failed(
+                "record() needs a decided status; use request() for pending ones",
+            ));
         }
         let a = self.insert(req, status, note)?;
         tracing::info!(id = a.id, kind = %a.kind, status = %a.status, "approval recorded");
@@ -330,7 +359,12 @@ impl Approvals {
     }
 
     /// A human decides. Fails for unknown or already decided requests.
-    pub fn decide(&self, id: i64, approve: bool, note: Option<String>) -> Result<Approval, RpcError> {
+    pub fn decide(
+        &self,
+        id: i64,
+        approve: bool,
+        note: Option<String>,
+    ) -> Result<Approval, RpcError> {
         let status = if approve {
             ApprovalStatus::Approved
         } else {
@@ -419,11 +453,18 @@ impl Approvals {
             .execute(
                 "UPDATE approvals SET status = ?1, decided_at = ?2, note = ?3
                  WHERE status = 'pending'",
-                params![ApprovalStatus::Expired.as_str(), util::now(), "agentd restarted"],
+                params![
+                    ApprovalStatus::Expired.as_str(),
+                    util::now(),
+                    "agentd restarted"
+                ],
             )
             .map_err(db_err)?;
         if changed > 0 {
-            tracing::info!(count = changed, "expired approval requests of a previous run");
+            tracing::info!(
+                count = changed,
+                "expired approval requests of a previous run"
+            );
         }
         Ok(changed)
     }
@@ -445,7 +486,11 @@ mod tests {
         Approvals::new(&cfg)
     }
 
-    fn req(wt: Option<&str>, kind: ApprovalKind, summary: &str) -> Result<NewApproval, Box<dyn std::error::Error>> {
+    fn req(
+        wt: Option<&str>,
+        kind: ApprovalKind,
+        summary: &str,
+    ) -> Result<NewApproval, Box<dyn std::error::Error>> {
         Ok(NewApproval {
             worktree: wt.map(WtName::parse).transpose()?,
             kind,
@@ -499,7 +544,11 @@ mod tests {
         assert_eq!(a.get(r.id)?, r);
         assert!(a.list(false)?.is_empty());
         assert!(a
-            .record(req(None, ApprovalKind::Merge, "m")?, ApprovalStatus::Pending, None)
+            .record(
+                req(None, ApprovalKind::Merge, "m")?,
+                ApprovalStatus::Pending,
+                None
+            )
             .is_err());
         Ok(())
     }
@@ -547,7 +596,10 @@ mod tests {
         assert_eq!(done.status, ApprovalStatus::Expired);
         assert!(done.decided_at.is_some());
         assert!(done.note.is_some());
-        let err = a.decide(r.id, true, None).err().ok_or("expected an error")?;
+        let err = a
+            .decide(r.id, true, None)
+            .err()
+            .ok_or("expected an error")?;
         assert_eq!(err.code, error_code::INVALID_STATE);
         assert_eq!(a.pending_count(&WtName::parse("w")?)?, 0);
         Ok(())
@@ -560,7 +612,10 @@ mod tests {
         let r = a.request(req(None, ApprovalKind::McpAdd, "add mcp")?)?;
         let first = a.decide(r.id, false, Some("no".to_owned()))?;
         assert_eq!(first.status, ApprovalStatus::Denied);
-        let err = a.decide(r.id, true, None).err().ok_or("expected an error")?;
+        let err = a
+            .decide(r.id, true, None)
+            .err()
+            .ok_or("expected an error")?;
         assert_eq!(err.code, error_code::INVALID_STATE);
         assert!(err.message.contains("denied"), "{}", err.message);
         // The first decision stands.
@@ -578,7 +633,13 @@ mod tests {
             assert_eq!(a.policy(kind)?, Decision::Ask);
         }
         let entry = a.set_policy(ApprovalKind::Network, Decision::Allow)?;
-        assert_eq!(entry, PolicyEntry { kind: ApprovalKind::Network, decision: Decision::Allow });
+        assert_eq!(
+            entry,
+            PolicyEntry {
+                kind: ApprovalKind::Network,
+                decision: Decision::Allow
+            }
+        );
         a.set_policy(ApprovalKind::Merge, Decision::Deny)?;
         a.set_policy(ApprovalKind::Merge, Decision::Ask)?;
         a.set_policy(ApprovalKind::GitPush, Decision::Deny)?;
@@ -601,7 +662,10 @@ mod tests {
             ]
         );
         // Persisted for a new instance on the same database.
-        assert_eq!(approvals(&dir).policy(ApprovalKind::GitPush)?, Decision::Deny);
+        assert_eq!(
+            approvals(&dir).policy(ApprovalKind::GitPush)?,
+            Decision::Deny
+        );
         Ok(())
     }
 
@@ -611,7 +675,11 @@ mod tests {
         let a = approvals(&dir);
         let first = a.request(req(Some("w"), ApprovalKind::GitPush, "one")?)?;
         let second = a.request(req(Some("w"), ApprovalKind::PrCreate, "two")?)?;
-        let decided = a.record(req(None, ApprovalKind::Merge, "three")?, ApprovalStatus::Approved, None)?;
+        let decided = a.record(
+            req(None, ApprovalKind::Merge, "three")?,
+            ApprovalStatus::Approved,
+            None,
+        )?;
         let third = a.request(req(Some("v"), ApprovalKind::Network, "four")?)?;
 
         let pending: Vec<_> = a.list(false)?.into_iter().map(|x| x.id).collect();
@@ -632,7 +700,11 @@ mod tests {
         let a = approvals(&dir);
         let p1 = a.request(req(Some("w"), ApprovalKind::GitPush, "one")?)?;
         let p2 = a.request(req(None, ApprovalKind::SystemChange, "two")?)?;
-        let done = a.record(req(None, ApprovalKind::Merge, "three")?, ApprovalStatus::Denied, Some("x"))?;
+        let done = a.record(
+            req(None, ApprovalKind::Merge, "three")?,
+            ApprovalStatus::Denied,
+            Some("x"),
+        )?;
         // A new instance, as after an agentd restart.
         let restarted = approvals(&dir);
         assert_eq!(restarted.expire_stale()?, 2);

@@ -47,7 +47,10 @@ impl Daemon {
         });
         match self.approvals.expire_stale() {
             Ok(0) => {}
-            Ok(n) => tracing::info!(count = n, "expired approval requests left from the previous run"),
+            Ok(n) => tracing::info!(
+                count = n,
+                "expired approval requests left from the previous run"
+            ),
             Err(e) => tracing::warn!(error = %e.message, "expiring stale approval requests"),
         }
         self.collector.spawn(lister);
