@@ -1,0 +1,15 @@
+[package]
+name = "neurox-screen"
+description = "Screenshots of an X server (Xvfb) as PNG, over its Unix socket"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+png.workspace = true
+thiserror.workspace = true
+x11rb.workspace = true
+
+[lints]
+workspace = true
