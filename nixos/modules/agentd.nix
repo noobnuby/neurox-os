@@ -16,6 +16,8 @@ let
       ask_timeout_secs = cfg.network.askTimeout;
     };
     github = { inherit (cfg.github) host api; };
+    nixpkgs = "${cfg.nixpkgs}";
+    gcroots_dir = "/nix/var/nix/gcroots/neurox";
     resources = {
       memory = cfg.resources.memory;
       tasks = cfg.resources.tasks;
@@ -59,6 +61,13 @@ in
       type = lib.types.ints.positive;
       default = 300;
       description = "Seconds a held connection waits for a human decision.";
+    };
+
+    nixpkgs = lib.mkOption {
+      type = lib.types.path;
+      default = pkgs.path;
+      defaultText = lib.literalExpression "pkgs.path";
+      description = "nixpkgs used to resolve project `[deps]` (ADR 0008): by default the system's own.";
     };
 
     github = {
@@ -134,7 +143,7 @@ in
       restartTriggers = [ agentdConfig ];
       environment.RUST_LOG = cfg.logLevel;
       # Tools agentd runs: git (as the user), btrfs, bwrap, setsid, rsync, systemd-run.
-      path = [ pkgs.git pkgs.btrfs-progs pkgs.bubblewrap pkgs.util-linux pkgs.rsync pkgs.curl config.systemd.package ];
+      path = [ pkgs.git pkgs.btrfs-progs pkgs.bubblewrap pkgs.util-linux pkgs.rsync pkgs.curl config.nix.package config.systemd.package ];
       serviceConfig = {
         Type = "simple";
         ExecStart = "${cfg.package}/bin/agentd --socket /run/agentd/agentd.sock --config /etc/neurox/agentd.toml";
