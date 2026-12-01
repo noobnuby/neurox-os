@@ -245,14 +245,14 @@ enum ProjectCmd {
     Deps(DepsCmd),
     /// External MCP servers in [mcp.<name>].
     #[command(subcommand)]
-    Mcp(McpCmd),
+    Mcp(ProjectMcpCmd),
     /// Skills agents get (system, user and project layers).
     #[command(subcommand)]
     Skill(SkillCmd),
 }
 
 #[derive(Debug, Subcommand)]
-enum McpCmd {
+enum ProjectMcpCmd {
     /// Add or replace an MCP server, e.g. `github github-mcp@1.4`.
     Add {
         name: String,
@@ -683,7 +683,7 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
             }
         }
         Command::Project(ProjectCmd::Mcp(cmd)) => match cmd {
-            McpCmd::Add {
+            ProjectMcpCmd::Add {
                 name,
                 package,
                 secrets,
@@ -703,10 +703,10 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
                 };
                 cmd_project_ext::mcp_add(cli.json, &mut c, params).await?
             }
-            McpCmd::Rm { name, repo } => {
+            ProjectMcpCmd::Rm { name, repo } => {
                 cmd_project_ext::mcp_rm(cli.json, &mut c, repo_or_cwd(repo)?, name).await?
             }
-            McpCmd::List { repo } => {
+            ProjectMcpCmd::List { repo } => {
                 cmd_project_ext::mcp_list(cli.json, &mut c, repo_or_cwd(repo)?).await?
             }
         },
@@ -1175,7 +1175,7 @@ mod tests {
         ])?;
         assert!(cli.json);
         match &cli.command {
-            Some(Command::Project(ProjectCmd::Mcp(McpCmd::Add {
+            Some(Command::Project(ProjectCmd::Mcp(ProjectMcpCmd::Add {
                 name,
                 package,
                 secrets,

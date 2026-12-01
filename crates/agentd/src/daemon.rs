@@ -173,14 +173,6 @@ impl Daemon {
 
     // ------------------------------------------------------------- paths
 
-    /// The `neurox` CLI installed next to agentd (same package); agents run
-    /// `neurox mcp serve` from it (ADR 0009).
-    pub(crate) fn neurox_cli(&self) -> PathBuf {
-        self.exe
-            .parent()
-            .map_or_else(|| PathBuf::from("neurox"), |dir| dir.join("neurox"))
-    }
-
     pub(crate) fn wt_dir(&self, name: &WtName) -> PathBuf {
         self.cfg.worktrees_dir().join(name.id())
     }
@@ -401,7 +393,7 @@ impl Daemon {
             .secrets
             .load(&rec.info.agent)
             .map_err(io_failed("reading credential"))?;
-        let mcp_command = self.neurox_cli();
+        let mcp_command = self.mcp_command();
         let ws = neurox_adapters::Workspace {
             src: &rec.info.path,
             home: &home,
