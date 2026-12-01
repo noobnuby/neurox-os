@@ -176,11 +176,11 @@ pkgs.testers.runNixOSTest {
         neurox(f"approve yes {req['id']}")
         expect("a", "PR2_RC=0")
         expect("a", "http://web/o/r/pull/7")
-        log = [json.loads(l) for l in web.succeed("cat /tmp/github.log").splitlines()]
-        assert len(log) == 1, log
-        assert log[0]["path"] == "/repos/o/r/pulls", log
-        assert log[0]["auth"] == f"Bearer {TOKEN}", log
-        assert log[0]["body"]["head"] == "neurox/a" and log[0]["body"]["base"] == "main", log
+        requests = [json.loads(l) for l in web.succeed("cat /tmp/github.log").splitlines()]
+        assert len(requests) == 1, requests
+        assert requests[0]["path"] == "/repos/o/r/pulls", requests
+        assert requests[0]["auth"] == f"Bearer {TOKEN}", requests
+        assert requests[0]["body"]["head"] == "neurox/a" and requests[0]["body"]["base"] == "main", requests
 
     with subtest("policy deny refuses without asking"):
         neurox("approve policy set git_push deny")

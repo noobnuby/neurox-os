@@ -39,6 +39,9 @@ in
     security.protectKernelImage = true;
     # bwrap creates user namespaces as the unprivileged user.
     security.allowUserNamespaces = true;
+    # An OOM inside one worktree's cgroup must kill a process there, never
+    # panic the host (NixOS test VMs default to panic_on_oom = 2).
+    boot.kernel.sysctl."vm.panic_on_oom" = lib.mkForce 0;
 
     services.openssh = {
       enable = true;

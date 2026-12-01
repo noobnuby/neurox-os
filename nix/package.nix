@@ -1,5 +1,5 @@
 # Builds the Cargo workspace: installs `agentd` and `neurox`.
-{ lib, rustPlatform }:
+{ lib, rustPlatform, git }:
 
 let
   root = ../.;
@@ -21,6 +21,14 @@ rustPlatform.buildRustPackage {
 
   # Unit and integration tests (including the Unix socket tests) run here.
   doCheck = true;
+  # Tests that create temporary repositories (review, github, snapshot).
+  nativeCheckInputs = [ git ];
+  # git refuses to commit without an identity; the build has no HOME config.
+  preCheck = ''
+    export HOME=$TMPDIR
+    git config --global user.email test@neurox.invalid
+    git config --global user.name neurox-test
+  '';
 
   meta = {
     description = "Neurox OS daemon (agentd) and CLI (neurox)";

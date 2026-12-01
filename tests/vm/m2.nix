@@ -108,7 +108,7 @@ pkgs.testers.runNixOSTest {
         run_in("a", "python3 -c 'x = bytearray(1024 * 1024 * 1024)'", "OOM kill")
         events = json.loads(neurox("sys events --json --worktree a"))
         assert any(e["kind"] == "oom_kill" for e in events), events
-        server.succeed(f"runuser -u neurox -- neurox wt logs a --transcript | grep 'OOM kill: python3' >/dev/null")
+        server.succeed("runuser -u neurox -- neurox wt logs a --transcript | grep 'OOM kill: python3' >/dev/null")
         assert status("a") == "running", wts()["a"]
 
     with subtest("rollback restores files, build outputs, HEAD and index"):

@@ -528,12 +528,29 @@ pub async fn merge(git: &Git, rec: &WtRecord, base: &str) -> Result<MergeResult,
     let before = git.out(repo, &["rev-parse", "HEAD"]).await?;
     let message = format!("Merge {branch} (neurox)");
     let head_ref = format!("refs/heads/{branch}");
-    let out = git_output(
-        git,
-        repo,
-        &["merge", "--no-ff", "--no-edit", "-m", &message, &head_ref],
-    )
-    .await?;
+    // The merge commit needs an identity. Use the human's git identity when
+    // one is configured; otherwise sign as neurox rather than fail.
+    let has_identity = git_output(git, repo, &["config", "user.email"])
+        .await
+        .is_ok_and(|o| o.status.success() && !o.stdout.trim_ascii().is_empty());
+    let mut cmd = git.cmd(repo);
+    cmd.args(["merge", "--no-ff", "--no-edit", "-m", &message, &head_ref])
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    if !has_identity {
+        for (var, value) in [
+            ("GIT_COMMITTER_NAME", "neurox"),
+            ("GIT_COMMITTER_EMAIL", "neurox@localhost"),
+            ("GIT_AUTHOR_NAME", "neurox"),
+            ("GIT_AUTHOR_EMAIL", "neurox@localhost"),
+        ] {
+            cmd.env(var, value);
+        }
+    }
+    let out = cmd
+        .output()
+        .await
+        .map_err(|e| failed(format!("git merge {branch}: {e}")))?;
     if out.status.success() {
         let after = git.out(repo, &["rev-parse", "HEAD"]).await?;
         let message = if after == before {

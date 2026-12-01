@@ -576,7 +576,10 @@ impl Daemon {
         cmd.args(["--scope", "--quiet", "--collect", "--unit", &unit])
             .arg(format!("--description=neurox worktree {name}"))
             .arg(format!("--property=MemoryMax={}", r.memory))
-            .arg(format!("--property=TasksMax={}", r.tasks));
+            .arg(format!("--property=TasksMax={}", r.tasks))
+            // One OOM-killed command must not stop the whole worktree; the
+            // agent gets the event as context instead (docs/spec.md §6).
+            .arg("--property=OOMPolicy=continue");
         if !r.cpu_quota.is_empty() {
             cmd.arg(format!("--property=CPUQuota={}", r.cpu_quota));
         }
@@ -774,6 +777,9 @@ impl Daemon {
         cmd.args(["--scope", "--quiet", "--collect", "--unit", &unit])
             .arg(format!("--property=MemoryMax={}", r.memory))
             .arg(format!("--property=TasksMax={}", r.tasks))
+            // One OOM-killed command must not stop the whole worktree; the
+            // agent gets the event as context instead (docs/spec.md §6).
+            .arg("--property=OOMPolicy=continue")
             .arg("--")
             .args(&argv)
             .env_clear()
