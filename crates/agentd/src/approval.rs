@@ -655,7 +655,8 @@ mod tests {
                 Decision::Ask,   // pr_create
                 Decision::Ask,   // merge
                 Decision::Allow, // network
-                Decision::Ask,
+                Decision::Ask,   // mcp_add
+                Decision::Ask,   // mcp_call
                 Decision::Ask,
                 Decision::Ask,
                 Decision::Ask,
