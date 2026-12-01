@@ -428,6 +428,21 @@ mod tests {
             .downcast_ref::<RpcError>()
             .ok_or("expected an rpc error")?;
         assert_eq!(rpc.code, RpcError::METHOD_NOT_FOUND);
+
+        // mcp_call approvals come only from the gateway (ADR 0009).
+        let err = crate::hook::call::<RequestApproval>(neurox_core::agent_api::ApprovalRequest {
+            kind: neurox_core::api::ApprovalKind::McpCall,
+            summary: "fake.create_thing".into(),
+            reason: "pretend".into(),
+            details: None,
+        })
+        .await
+        .err()
+        .ok_or("expected an error")?;
+        let rpc = err
+            .downcast_ref::<RpcError>()
+            .ok_or("expected an rpc error")?;
+        assert_eq!(rpc.code, RpcError::INVALID_PARAMS);
         Ok(())
     }
 

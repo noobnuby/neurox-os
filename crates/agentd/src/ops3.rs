@@ -414,6 +414,14 @@ impl Daemon {
         name: &WtName,
         req: ApprovalRequest,
     ) -> Result<ApprovalAnswer, RpcError> {
+        // `mcp_call` approvals belong to one gateway call and are created by
+        // the gateway only (ADR 0009); an agent cannot open one itself.
+        if req.kind == ApprovalKind::McpCall {
+            return Err(RpcError::new(
+                RpcError::INVALID_PARAMS,
+                "mcp_call approvals are requested by calling the tool itself",
+            ));
+        }
         let new = NewApproval {
             worktree: Some(name.clone()),
             kind: req.kind,
