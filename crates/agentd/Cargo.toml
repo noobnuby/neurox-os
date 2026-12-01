@@ -21,6 +21,7 @@ rustix.workspace = true
 seccompiler.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "signal", "sync", "process", "time", "fs"] }
 toml = { workspace = true, features = ["preserve_order"] }
