@@ -127,6 +127,52 @@ pub fn parse_request_line(line: &str) -> Result<Target, String> {
     })
 }
 
+/// The request head to send to the origin server: the request target in
+/// origin form (`GET /path?q HTTP/1.1`, RFC 9112 §3.2.1; servers need not
+/// accept the absolute form from a client), `Connection: close` instead of
+/// any connection options, and no `Proxy-*` headers. Closing after one
+/// request means every request on the client side opens a new connection
+/// and passes the policy again.
+pub fn origin_form_head(head: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8_lossy(head);
+    let mut lines = text.split("\r\n");
+    let first = lines.next().unwrap_or_default();
+    let mut parts = first.splitn(3, ' ');
+    let (method, target, version) = (
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+        parts.next().unwrap_or_default(),
+    );
+    let after_scheme = target.strip_prefix("http://").unwrap_or(target);
+    let path = match after_scheme.find(['/', '?']) {
+        Some(i) if after_scheme[i..].starts_with('/') => after_scheme[i..].to_owned(),
+        Some(i) => format!("/{}", &after_scheme[i..]),
+        None => "/".to_owned(),
+    };
+    let path = path.split('#').next().unwrap_or("/");
+    let mut out = format!("{method} {path} {version}\r\n");
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let name = line.split(':').next().unwrap_or_default().trim();
+        let drop = [
+            "connection",
+            "keep-alive",
+            "proxy-connection",
+            "proxy-authorization",
+        ]
+        .iter()
+        .any(|h| name.eq_ignore_ascii_case(h));
+        if !drop {
+            out.push_str(line);
+            out.push_str("\r\n");
+        }
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    out.into_bytes()
+}
+
 fn split_host_port(authority: &str, default_port: Option<u16>) -> Result<(String, u16), String> {
     let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
         let (host, after) = rest.split_once(']').ok_or("unterminated IPv6 address")?;
@@ -267,8 +313,9 @@ where
             .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
             .await
     } else {
-        // Plain HTTP: forward the request head; the server answers directly.
-        upstream.write_all(&head).await
+        // Plain HTTP: forward the request head (origin form, one request
+        // per connection); the server answers directly.
+        upstream.write_all(&origin_form_head(&head)).await
     };
     let setup = match setup {
         Ok(()) if !early.is_empty() => upstream.write_all(&early).await,
@@ -457,6 +504,24 @@ mod tests {
         assert!(parse_request_line("GET https://x/ HTTP/1.1").is_err());
         assert!(parse_request_line("CONNECT x:99999 HTTP/1.1").is_err());
         assert!(parse_request_line("garbage").is_err());
+    }
+
+    #[test]
+    fn plain_http_goes_out_in_origin_form_and_closes() {
+        let head = b"GET http://web/login?x=1#frag HTTP/1.1\r\nHost: web\r\n\
+                     Proxy-Connection: keep-alive\r\nConnection: keep-alive\r\n\
+                     Keep-Alive: 300\r\nAccept: */*\r\n\r\n";
+        let out = String::from_utf8(origin_form_head(head)).unwrap_or_default();
+        assert_eq!(
+            out,
+            "GET /login?x=1 HTTP/1.1\r\nHost: web\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+        );
+        let bare = String::from_utf8(origin_form_head(b"GET http://web HTTP/1.1\r\n\r\n"))
+            .unwrap_or_default();
+        assert!(bare.starts_with("GET / HTTP/1.1\r\n"), "{bare}");
+        let query = String::from_utf8(origin_form_head(b"GET http://web?q HTTP/1.0\r\n\r\n"))
+            .unwrap_or_default();
+        assert!(query.starts_with("GET /?q HTTP/1.0\r\n"), "{query}");
     }
 
     #[test]
