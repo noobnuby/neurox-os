@@ -74,6 +74,7 @@ pub struct Daemon {
     pub(crate) retry: crate::verify::RetryTracker,
     pub(crate) approvals: crate::approval::Approvals,
     pub(crate) netrules: crate::netrules::NetRules,
+    pub(crate) deps: crate::deps::NixBackend,
 }
 
 /// Result of running an external command.
@@ -101,6 +102,7 @@ impl Daemon {
             retry: crate::verify::RetryTracker::new(&cfg.db_path()),
             approvals: crate::approval::Approvals::new(&cfg),
             netrules: crate::netrules::NetRules::new(&cfg),
+            deps: crate::deps::NixBackend::new(&cfg),
             cfg,
             db: Mutex::new(db),
             human,
@@ -285,6 +287,16 @@ impl Daemon {
             ));
         }
 
+        // No --budget: the project's `[budget] default` at the base commit.
+        let budget = match p.budget {
+            Some(budget) => Some(budget),
+            None => self
+                .manifest_at(&repo, &base)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|m| m.budget.default),
+        };
         let wt_dir = self.wt_dir(&name);
         let src = wt_dir.join("src");
         let now = util::now();
@@ -297,7 +309,7 @@ impl Daemon {
                 branch: branch.clone(),
                 base: base.clone(),
                 path: src.clone(),
-                budget: p.budget,
+                budget,
                 created_at: now,
                 updated_at: now,
                 finished_at: None,
@@ -487,6 +499,7 @@ impl Daemon {
             gitdir: rec.gitdir.clone(),
             proxy_dir: self.cfg.wt_proxy_dir(&id),
             agent_dir: self.cfg.wt_agent_dir(&id),
+            profile: self.profile_for(rec),
             exe: self.exe.clone(),
             command,
             id,
@@ -537,6 +550,8 @@ impl Daemon {
         } else {
             adapter.start_command(rec.prompt.as_deref())
         };
+        // Dependencies first: the plan mounts the profile (ADR 0008).
+        self.prepare_profile(rec).await?;
         let plan = self.sandbox_plan(rec, command);
         let env = self.sandbox_env(rec, adapter)?;
         let socket = self.cfg.shim_socket(&id);
@@ -572,16 +587,17 @@ impl Daemon {
             .open(&log_path)
             .map_err(io_failed("opening shim log"))?;
         let r = &self.cfg.resources;
+        let (memory, cpu_quota) = self.resource_limits(rec).await;
         let mut cmd = Command::new("systemd-run");
         cmd.args(["--scope", "--quiet", "--collect", "--unit", &unit])
             .arg(format!("--description=neurox worktree {name}"))
-            .arg(format!("--property=MemoryMax={}", r.memory))
+            .arg(format!("--property=MemoryMax={memory}"))
             .arg(format!("--property=TasksMax={}", r.tasks))
             // One OOM-killed command must not stop the whole worktree; the
             // agent gets the event as context instead (docs/spec.md §6).
             .arg("--property=OOMPolicy=continue");
-        if !r.cpu_quota.is_empty() {
-            cmd.arg(format!("--property=CPUQuota={}", r.cpu_quota));
+        if !cpu_quota.is_empty() {
+            cmd.arg(format!("--property=CPUQuota={cpu_quota}"));
         }
         cmd.arg("--")
             .arg(&self.exe)
@@ -738,10 +754,10 @@ impl Daemon {
     /// `None` when the project has no verify commands.
     async fn final_verify(&self, rec: &WtRecord) -> Option<Result<(), String>> {
         let name = &rec.info.name;
-        match crate::verify::read_spec(&rec.info.path) {
+        match self.verify_spec(rec).await {
             Ok(spec) if spec.steps.is_empty() => return None,
             Ok(_) => {}
-            Err(e) => return Some(Err(format!("project.toml: {e}"))),
+            Err(e) => return Some(Err(e.message)),
         }
         let adapter = neurox_adapters::get(&rec.info.agent)?;
         let env = match self.sandbox_env(rec, adapter) {

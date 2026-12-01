@@ -27,7 +27,7 @@ pkgs.testers.runNixOSTest {
     import json
 
     VERSION = "${version}"
-    API_VERSION = 4
+    API_VERSION = 5
 
     def version_report(machine, user):
         return json.loads(machine.succeed(f"runuser -u {user} -- neurox --version --json"))

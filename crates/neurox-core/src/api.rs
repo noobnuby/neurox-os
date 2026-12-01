@@ -846,6 +846,98 @@ method!(
     ReviewMerge, "review.merge", ReviewMergeParams => MergeResult
 );
 
+// ------------------------------------------------------- project (M4)
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectInitParams {
+    /// Any path inside the repository.
+    pub repo: PathBuf,
+    /// Save the draft; without it the draft is only returned.
+    #[serde(default)]
+    pub write: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectInitResult {
+    /// Where the file is (or would be) saved.
+    pub path: PathBuf,
+    /// The draft `project.toml`.
+    pub content: String,
+    /// What the repository looked like (e.g. `Cargo.toml → rust`).
+    pub detected: Vec<String>,
+    pub written: bool,
+}
+
+/// One locked package (docs/decisions/0008).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockedPackage {
+    pub name: String,
+    /// As written in `[deps]`, e.g. `3.11`.
+    pub request: String,
+    /// The exact version, e.g. `3.11.14`.
+    pub version: String,
+    /// The backend's identifier (a nixpkgs attribute).
+    pub attr: String,
+    /// The content-addressed location: the hash that makes the lock
+    /// reproducible.
+    pub store_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepInfo {
+    pub name: String,
+    pub request: String,
+    /// `None` when `project.lock` does not cover this entry yet.
+    pub locked: Option<LockedPackage>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepsAddParams {
+    pub repo: PathBuf,
+    pub name: String,
+    /// Default `*` (any version).
+    pub version: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepsRmParams {
+    pub repo: PathBuf,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DepsRepoParams {
+    pub repo: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockInfo {
+    pub path: PathBuf,
+    pub backend: String,
+    pub source: String,
+    pub packages: Vec<LockedPackage>,
+    /// SHA-256 of the sorted store paths: equal locks give equal hashes.
+    pub profile_hash: String,
+}
+
+method!(
+    /// Draft a project.toml from the repository (saved only with `write`).
+    ProjectInit, "project.init", ProjectInitParams => ProjectInitResult
+);
+method!(
+    ProjectDepsAdd, "project.deps_add", DepsAddParams => Vec<DepInfo>
+);
+method!(
+    ProjectDepsRm, "project.deps_rm", DepsRmParams => Vec<DepInfo>
+);
+method!(
+    ProjectDepsList, "project.deps_list", DepsRepoParams => Vec<DepInfo>
+);
+method!(
+    /// Resolve `[deps]` to exact versions and hashes; writes project.lock.
+    ProjectDepsLock, "project.deps_lock", DepsRepoParams => LockInfo
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

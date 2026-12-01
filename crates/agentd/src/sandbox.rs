@@ -13,6 +13,8 @@ pub const SANDBOX_PROXY_DIR: &str = "/run/neurox/proxy";
 pub const PROXY_SOCKET_NAME: &str = "proxy.sock";
 /// Address the in-sandbox forwarder listens on.
 pub const PROXY_LISTEN: &str = "127.0.0.1:3128";
+/// Where the worktree's dependency profile appears (ADR 0008).
+pub const SANDBOX_PROFILE_DIR: &str = "/run/neurox/profile";
 
 /// System paths mounted read-only.
 pub const RO_SYSTEM: &[&str] = &["/nix", "/etc", "/run/current-system", "/bin", "/usr"];
@@ -35,6 +37,8 @@ pub struct SandboxPlan {
     pub proxy_dir: PathBuf,
     /// Host directory holding the worktree's agent socket (ADR 0006).
     pub agent_dir: PathBuf,
+    /// The project's dependency profile, if it has `[deps]` (ADR 0008).
+    pub profile: Option<PathBuf>,
     /// The agentd executable (in the Nix store, visible inside).
     pub exe: PathBuf,
     /// The agent's argv.
@@ -60,6 +64,7 @@ impl SandboxPlan {
     pub fn ro_paths(&self) -> Vec<PathBuf> {
         let mut paths: Vec<PathBuf> = RO_SYSTEM.iter().map(PathBuf::from).collect();
         paths.push(PathBuf::from("/proc"));
+        paths.push(PathBuf::from(SANDBOX_PROFILE_DIR));
         paths
     }
 
@@ -105,10 +110,15 @@ impl SandboxPlan {
             "--ro-bind".to_owned(),
             s(&self.agent_dir),
             neurox_core::agent_api::SANDBOX_AGENT_DIR.to_owned(),
-            "--chdir".to_owned(),
-            s(&self.src_dir),
-            "--".to_owned(),
         ]);
+        if let Some(profile) = &self.profile {
+            a.extend([
+                "--ro-bind".to_owned(),
+                s(profile),
+                SANDBOX_PROFILE_DIR.to_owned(),
+            ]);
+        }
+        a.extend(["--chdir".to_owned(), s(&self.src_dir), "--".to_owned()]);
         let exe = s(&self.exe);
         a.extend([
             exe.clone(),
@@ -147,7 +157,8 @@ pub fn base_env(name: &str, home: &Path, hook: &Path) -> Vec<(String, String)> {
         ("HOME".into(), s(home)),
         (
             "PATH".into(),
-            "/run/current-system/sw/bin:/bin:/usr/bin".into(),
+            // Project dependencies first, then the system (ADR 0008).
+            "/run/neurox/profile/bin:/run/current-system/sw/bin:/bin:/usr/bin".into(),
         ),
         ("TERM".into(), "xterm-256color".into()),
         ("LANG".into(), "C.UTF-8".into()),
@@ -180,6 +191,7 @@ mod tests {
             gitdir: "/home/u/repo/.git".into(),
             proxy_dir: "/run/neurox-proxy/a".into(),
             agent_dir: "/run/neurox-agent/a".into(),
+            profile: Some("/var/lib/neurox/profiles/abc".into()),
             exe: "/nix/store/x/bin/agentd".into(),
             command: vec!["bash".into(), "-i".into()],
         }

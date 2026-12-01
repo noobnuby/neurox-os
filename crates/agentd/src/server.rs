@@ -158,6 +158,26 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
         }
         ReviewComment::NAME => call::<ReviewComment, _, _>(p, |p| d.review_comment(p)).await,
         ReviewPr::NAME => call::<ReviewPr, _, _>(p, |p| d.review_pr(p)).await,
+        ProjectInit::NAME => {
+            call::<ProjectInit, _, _>(p, |p| async move { d.project_init(&p.repo, p.write).await })
+                .await
+        }
+        ProjectDepsAdd::NAME => {
+            call::<ProjectDepsAdd, _, _>(p, |p| async move {
+                d.deps_add(&p.repo, &p.name, p.version.as_deref()).await
+            })
+            .await
+        }
+        ProjectDepsRm::NAME => {
+            call::<ProjectDepsRm, _, _>(p, |p| async move { d.deps_rm(&p.repo, &p.name).await })
+                .await
+        }
+        ProjectDepsList::NAME => {
+            call::<ProjectDepsList, _, _>(p, |p| async move { d.deps_list(&p.repo).await }).await
+        }
+        ProjectDepsLock::NAME => {
+            call::<ProjectDepsLock, _, _>(p, |p| async move { d.deps_lock(&p.repo).await }).await
+        }
         ReviewMerge::NAME => call::<ReviewMerge, _, _>(p, |p| d.review_merge(p)).await,
         ApproveList::NAME => {
             call::<ApproveList, _, _>(p, |p| async move { d.approve_list(p.all) }).await

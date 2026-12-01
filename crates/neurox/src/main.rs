@@ -2,6 +2,7 @@
 
 mod client;
 mod cmd_approve;
+mod cmd_deps;
 mod cmd_project;
 mod cmd_review;
 mod cmd_secret;
@@ -211,6 +212,44 @@ enum ProjectCmd {
     /// Network policy of the project in the current directory.
     #[command(subcommand)]
     Network(NetworkCmd),
+    /// Draft a project.toml from the repository (asks before saving).
+    Init {
+        /// Repository (default: current directory).
+        repo: Option<PathBuf>,
+        /// Save without asking.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Dependencies in [deps] and project.lock.
+    #[command(subcommand)]
+    Deps(DepsCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum DepsCmd {
+    /// Add or change a dependency, e.g. `python 3.11`.
+    Add {
+        name: String,
+        version: Option<String>,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Remove a dependency.
+    Rm {
+        name: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Show [deps] and what project.lock pins.
+    List {
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
+    /// Resolve exact versions and hashes into project.lock.
+    Lock {
+        #[arg(long)]
+        repo: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -515,6 +554,39 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
                 cmd_approve::policy_set(cli.json, &mut c, kind, decision).await?
             }
         },
+        Command::Project(ProjectCmd::Init { repo, yes }) => {
+            let repo = match repo {
+                Some(repo) => std::path::absolute(repo)?,
+                None => std::env::current_dir()?,
+            };
+            cmd_deps::init(cli.json, &mut c, repo, *yes).await?
+        }
+        Command::Project(ProjectCmd::Deps(cmd)) => {
+            let here = |repo: &Option<PathBuf>| -> anyhow::Result<PathBuf> {
+                Ok(match repo {
+                    Some(repo) => std::path::absolute(repo)?,
+                    None => std::env::current_dir()?,
+                })
+            };
+            match cmd {
+                DepsCmd::Add {
+                    name,
+                    version,
+                    repo,
+                } => {
+                    cmd_deps::deps_add(cli.json, &mut c, here(repo)?, name, version.clone()).await?
+                }
+                DepsCmd::Rm { name, repo } => {
+                    cmd_deps::deps_rm(cli.json, &mut c, here(repo)?, name).await?
+                }
+                DepsCmd::List { repo } => {
+                    cmd_deps::deps_list(cli.json, &mut c, here(repo)?).await?
+                }
+                DepsCmd::Lock { repo } => {
+                    cmd_deps::deps_lock(cli.json, &mut c, here(repo)?).await?
+                }
+            }
+        }
         Command::Project(ProjectCmd::Network(cmd)) => {
             let (decision, pattern, repo) = match cmd {
                 NetworkCmd::Allow { pattern, repo } => (Some(Decision::Allow), Some(pattern), repo),
