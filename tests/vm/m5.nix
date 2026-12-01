@@ -133,6 +133,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("external server: added by the human, locked, secret stored"):
         server.succeed(f"echo {SECRET} | runuser -u neurox -- neurox secret set FAKE_TOKEN")
+        neurox("project init --yes /home/neurox/proj")
         neurox(
             "project mcp add fake fake-mcp@1.0 --secret FAKE_TOKEN"
             " --allow 'read_*' --allow 'count_*' --ask 'create_*' --deny 'drop_*'"
