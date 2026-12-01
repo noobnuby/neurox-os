@@ -16,7 +16,7 @@
   mix (M6 acceptance), without any allocation of display numbers.
 - A session D-Bus (`dbus-daemon --session`) and the AT-SPI bus
   (`at-spi-bus-launcher`) are started with it; `DBUS_SESSION_BUS_ADDRESS`,
-  `DISPLAY` and `NO_AT_BRIDGE=0` are given to programs started for the agent
+  `DISPLAY` and `ACCESSIBILITY_ENABLED=1` are given to programs started for the agent
   through the tools. Programs the agent starts itself from its shell get
   `DISPLAY=:0` from the sandbox environment.
 - **Packages** (spec §10: GUI libraries, fonts, Mesa are not in the base OS):

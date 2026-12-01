@@ -309,7 +309,9 @@ impl DisplayConfig {
                 "FONTCONFIG_FILE".to_owned(),
                 fonts.to_string_lossy().into_owned(),
             ),
-            ("NO_AT_BRIDGE".to_owned(), "0".to_owned()),
+            // Chromium (and GTK) turn their AT-SPI bridge on only when told
+            // assistive technology is in use; app_tree needs it.
+            ("ACCESSIBILITY_ENABLED".to_owned(), "1".to_owned()),
         ];
         if bus_up {
             env.push(("DBUS_SESSION_BUS_ADDRESS".to_owned(), address));

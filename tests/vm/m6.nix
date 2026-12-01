@@ -130,7 +130,8 @@ pkgs.testers.runNixOSTest {
     with subtest("app_tree lists the browser over AT-SPI"):
         send("w1", "call app_tree {}")
         expect("w1", "RESULT:app_tree:")
-        assert "hromium" in transcript("w1").split("RESULT:app_tree:")[-1][:20000], "no Chromium in app_tree"
+        tree = transcript("w1").split("RESULT:app_tree:")[-1][:20000]
+        assert "hromium" in tree, "no Chromium in app_tree: " + tree[:3000]
 
     with subtest("screen view: a VNC relay for the human on loopback"):
         server.succeed("runuser -u neurox -- sh -c 'neurox screen view w1 --json > /tmp/view.json 2>/tmp/view.err &'")
