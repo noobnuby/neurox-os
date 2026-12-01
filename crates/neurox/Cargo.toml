@@ -14,6 +14,7 @@ rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "time", "signal", "io-std", "sync"] }
+zbus.workspace = true
 
 [dev-dependencies]
 agentd.workspace = true
