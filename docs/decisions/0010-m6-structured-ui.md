@@ -83,3 +83,96 @@
   calls.
 - Control API: `screen.capture {name} → {png_base64, width, height}`,
   `screen.view {name, control} → stream` (like `wt.attach`).
+
+## Decisions in implementation (part B: agentd screen, CLI, AT-SPI)
+
+- **Display record.** `agent.display_started {pid, display}` is answered
+  only on the worktree's own agent socket. agentd looks for a process of the
+  worktree's cgroup (`neurox-wt-<id>.scope`, sub-cgroups included) whose
+  second `NSpid` level (the sandbox's pid namespace, as `processes` reports
+  pids) equals `pid`; processes outside that namespace (shim, bwrap
+  launcher) never match. Unknown pid or a display other than `:0` →
+  `INVALID_PARAMS`. The record (`ns_pid`, `host_pid`, `display`) is kept in
+  memory and in `<state_dir>/state/<id>/display.json` (root only) so a
+  restarted agentd still finds it; it is cleared when the worktree stops
+  (`stop_tasks` and the agent-exit path). Before every use agentd checks
+  that the cgroup still holds that process under that pid; otherwise the
+  record is dropped and the call fails like "no display".
+- **Who may call `screen.*`.** The control socket is the human's (group
+  `neurox`, ADR 0002); there is no per-user ownership of worktrees, so any
+  caller that reaches it may capture or view any worktree. Agents cannot
+  reach it. Errors: unknown worktree `NOT_FOUND`; stopped worktree or no
+  (live) display `INVALID_STATE`; x11vnc missing or failing `FAILED` with
+  the tail of x11vnc's log.
+- **Reaching the X socket (보안 경계 변경).** `/proc/<host pid>/root` is
+  the agent's file system, so agentd opens `tmp`, `.X11-unix` and `X0` one
+  component at a time with `O_PATH|O_NOFOLLOW` (no symlink anywhere; the
+  last one must be a socket) and connects through `/proc/self/fd/<n>`. An
+  agent cannot redirect agentd (root) to a host socket. The X server's
+  replies are untrusted: `x11rb` (pure safe Rust) parses them, sizes are
+  checked before pixels are converted, and screens are limited to 8192 px a
+  side.
+- **Xvfb must run without X authorization** (no `-auth`), because agentd
+  and x11vnc connect as other uids. That is acceptable because the socket
+  exists only in the sandbox's private `/tmp` and the abstract socket only
+  in its network namespace. *(Part A starts Xvfb this way.)*
+- **Capture size vs. frame limit (스펙 공백).** API frames are at most
+  1 MiB (ADR 0001) and `ScreenImage` carries the PNG inline as base64.
+  agentd encodes with fast compression, then best compression, then halves
+  the image until it fits; `width`/`height` are those of the PNG returned.
+  Typical headless screens (1280x1024 UI) fit unscaled. If the human wants
+  full resolution always: a larger response limit for this method, or
+  streaming the PNG on the connection like `screen.view`.
+- **`screen.view` sandbox (보안 경계 변경).** Nothing could run a process
+  inside an existing worktree sandbox (joining it would mean `setns` into
+  the agent's user namespace from root), so x11vnc gets **its own
+  sandbox**: `systemd-run --scope neurox-view-<id>-<n>.scope` (MemoryMax
+  512M, TasksMax 64, CPUQuota 100%) → `setpriv` to the human uid without
+  groups → `bwrap` with new user/pid/net/uts/ipc namespaces (no network at
+  all), the system read-only and an empty `/tmp` → `agentd sandbox-exec`
+  (Landlock: writes only to `/tmp`, `/dev`, `/run/neurox/vnc`; seccomp as
+  for agents) → `x11vnc -display :0 -rfbport 0 -unixsock
+  /run/neurox/vnc/vnc.sock -noshm -shared -forever -nopw -quiet
+  [-viewonly]`. It sees no worktree file. Its display `:0` is a socket that
+  agentd serves in a per-session host directory `<screen_dir>/<id>-<n>`
+  (new config key `screen_dir`, default `/run/neurox-screen`; the session
+  directory belongs to the human uid, mode 0700) and relays, connection by
+  connection, to the worktree's Xvfb (opened as above); it is bind-mounted
+  read-only at `/tmp/.X11-unix`. `-noshm` because MIT-SHM does not cross
+  IPC namespaces. agentd relays x11vnc's Unix socket to a TCP listener on
+  `127.0.0.1:<ephemeral>`. **Known limit:** any local process of the host
+  (not agents, which have their own network namespace) can connect to that
+  port while the view is open; RFB has no password, view-only by default.
+- **Lifetime.** `screen.view` answers with `ScreenViewInfo`; the server then
+  keeps the connection (`Outcome::Hold`) until the client closes it or
+  x11vnc exits, discarding further input. Dropping the session kills
+  x11vnc, stops its scope, aborts both relays and removes the directory.
+  The CLI waits for Ctrl-C or for agentd to close the connection.
+- **x11vnc** comes from the worktree's profile (`x11vnc` in `[deps]`), else
+  from agentd's `PATH` (the system), resolved to its store path. It is not
+  part of the `display` alias because agents never need it.
+- **CLI.** `neurox screen capture <wt> [-o FILE]` (default
+  `<wt id>-<unix seconds>.png` in the current directory; `--json` prints
+  `{path, width, height}`); `neurox screen view <wt> [--control]` prints
+  `127.0.0.1:<port>` and `ssh -L <port>:127.0.0.1:<port> <user>@<host>`
+  (`--json`: `{host, port, control, ssh}`). Exit codes as in §12.
+- **AT-SPI tools** (`neurox mcp serve`, module `atspi.rs`): session bus
+  address from `~/.neurox/display/state.json` (`dbus_address`), else
+  `DBUS_SESSION_BUS_ADDRESS`; the AT-SPI bus from `org.a11y.Bus.GetAddress`.
+  `app_tree {app?, max_depth? (30, ≤100), max_nodes? (2000, ≤10000)}` walks
+  from `org.a11y.atspi.Registry` `/org/a11y/atspi/accessible/root` depth
+  first (`GetChildren`, `GetRoleName`, `GetState`, properties `Name` and
+  `Description`), skips cycles and defunct objects, drops unnamed layout
+  nodes (filler, panel, section, scroll pane, ...) but keeps their
+  children, and returns `{apps: [node], nodes, truncated}` with nodes
+  `{ref, role, name?, description?, states?, children?}`. Only meaningful
+  states are listed (focused, checked, editable, expanded, selected, ...),
+  plus `disabled` for a focusable, editable or checkable node that is not
+  enabled. Refs `a1..aN` are valid until the next `app_tree`.
+  `app_act {ref, action: click|set_text|focus, text?}` calls
+  `Action.DoAction(0)`, `EditableText.SetTextContents` or
+  `Component.GrabFocus`; a `false` answer is an error. 30 s per call.
+- **Dependencies.** `zbus` 5 (tokio, no async-io) in the CLI; `png` 0.17 and
+  `x11rb` 0.13 in agentd. `zbus` 5.19 needs Rust 1.87 while the workspace
+  still declares 1.83 (nixos-26.05's rustc is newer). The screenshot code is
+  meant to be merged with part A's `neurox-screen`.
