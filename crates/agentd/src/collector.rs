@@ -17,7 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use neurox_core::agent_api::{AgentContext, GpuSummary, ShellInfo, SystemSummary};
+use neurox_core::agent_api::{
+    AgentContext, AgentEventsParams, GpuSummary, ProcessInfo, ShellInfo, SystemSummary,
+};
 use neurox_core::api::{
     DiskUsage, GpuStatus, Pressure, Severity, SysEvent, SysEventsParams, SystemStatus,
 };
@@ -259,6 +261,54 @@ impl Collector {
         })?;
         events.reverse();
         Ok(events.into_iter().flatten().collect())
+    }
+
+    /// [`Collector::status`] as one worktree's agent sees it: `recent` holds
+    /// its own anomalies and system-wide ones only.
+    pub fn status_for(&self, name: &WtName) -> Result<SystemStatus, RpcError> {
+        let (memory_used_bytes, memory_total_bytes) = self.memory().unwrap_or((0, 0));
+        Ok(SystemStatus {
+            cpu_percent: self.cpu_percent(),
+            memory_used_bytes,
+            memory_total_bytes,
+            disks: self.disks(),
+            gpus: self.gpus(),
+            pressure: self.pressure(),
+            recent: self.query_recent(util::now() - STATUS_RECENT_SECS, Some(name), usize::MAX)?,
+        })
+    }
+
+    /// Events for an agent (`system_events`): its own and system-wide ones,
+    /// or with `all` every event. Oldest first, at most `limit` (the newest).
+    pub fn agent_events(
+        &self,
+        name: &WtName,
+        params: &AgentEventsParams,
+    ) -> Result<Vec<SysEvent>, RpcError> {
+        let since = params
+            .since
+            .unwrap_or_else(|| util::now() - DEFAULT_EVENTS_SINCE);
+        let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+        let worktree = (!params.all).then(|| name.as_str());
+        let mut events = self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, ts, worktree, kind, severity, message FROM sys_events
+                 WHERE ts >= ?1 AND (?2 IS NULL OR worktree = ?2 OR worktree IS NULL)
+                 ORDER BY ts DESC, id DESC LIMIT ?3",
+            )?;
+            let rows = stmt.query_map(params![since, worktree, limit], row_to_event)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        events.reverse();
+        Ok(events.into_iter().flatten().collect())
+    }
+
+    /// Processes in the cgroup of a worktree's scope unit.
+    pub fn processes(&self, unit: &str) -> Vec<ProcessInfo> {
+        crate::procs::list(
+            &self.sources.cgroup_root.join(unit),
+            &self.sources.proc_root,
+        )
     }
 
     /// The spec §10 summary for one worktree: system numbers plus recent

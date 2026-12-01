@@ -19,6 +19,32 @@
 - `wt_create` creates a **child** worktree (`<self>/<name>`) only: within the
   parent's budget and network policy (spec §7).
 
+- Built-in tool details (M5 implementation):
+  - `system_state` / `system_events` show this worktree's and system-wide
+    events (`system_events {all: true}` shows every worktree's).
+  - `processes` reads `cgroup.procs` of `neurox-wt-<id>.scope` (and
+    sub-cgroups) and reports pids **as seen inside the sandbox** (`NSpid`
+    of the sandbox's pid namespace); the supervisor outside it is hidden.
+  - `snapshot_rollback` works while the agent runs, but **restores the
+    checkout only** (`src/`, HEAD, index), not the agent's home: the home
+    holds the agent's session and the usage records budgets are computed
+    from, which an agent must not be able to roll back. The current state
+    is checkpointed first. `neurox snap rollback` (human) still restores the
+    whole subvolume. **스펙과 다름** (ADR 0006 rollback restores
+    everything) — needs human review.
+  - `wt_create`: budget default = what is left of the parent's budget
+    (parent budget − cost of parent and children, rounded down to cents);
+    a larger request is refused. **스펙 공백**: no limit on the number or
+    depth of children beyond the name length (64); without a parent budget
+    nothing bounds them.
+  - `request_approval` does not offer kind `mcp_call` (created by the
+    gateway for one call only).
+  - Every built-in call is reported by `neurox mcp serve` with
+    `agent.mcp_log` after it answers (best effort) into `mcp_calls`
+    (`agentd/src/mcplog.rs`), listed by `mcp.calls` / `neurox mcp log`.
+  - The command agents run is `<dir of agentd>/neurox mcp serve`
+    (`agentd::ops5::mcp_server_command`).
+
 ## MCP gateway (external servers)
 
 - Agents never connect to external MCP servers. The built-in server lists

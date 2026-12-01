@@ -217,6 +217,7 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
             )
             .await
         }
+        McpCalls::NAME => call::<McpCalls, _, _>(p, |p| async move { d.mcp_calls(&p) }).await,
         other => Err(RpcError::new(
             RpcError::METHOD_NOT_FOUND,
             format!("method not found: {other}"),
@@ -342,6 +343,38 @@ mod tests {
             .agent_login("claude", &Secret::new("has space"))
             .is_err());
         assert!(!daemon.agent_logout("claude")?.logged_in);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn mcp_calls_lists_the_log() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        std::fs::create_dir_all(dir.path().join("state"))?;
+        let daemon = test_daemon(dir.path());
+        let conn = crate::mcplog::open(&daemon.config().db_path())?;
+        crate::mcplog::insert(
+            &conn,
+            &crate::mcplog::NewCall {
+                worktree: neurox_core::names::WtName::parse("a")?,
+                server: "github".into(),
+                tool: "create_pr".into(),
+                arguments: "{}".into(),
+                decision: Decision::Ask,
+                approval_id: Some(3),
+                outcome: "pending".into(),
+            },
+        )?;
+        let frame =
+            r#"{"jsonrpc":"2.0","method":"mcp.calls","params":{"worktree":"a","limit":10},"id":1}"#;
+        let response = match handle_frame(&daemon, frame.as_bytes()).await {
+            Some(Outcome::Reply(r)) => r,
+            _ => return Err("expected a reply".into()),
+        };
+        let calls: Vec<McpCallRecord> =
+            serde_json::from_value(response.result.ok_or("no result")?)?;
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].tool, "create_pr");
+        assert_eq!(calls[0].approval_id, Some(3));
         Ok(())
     }
 
