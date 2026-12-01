@@ -81,7 +81,7 @@ impl Daemon {
 
     // ---------------------------------------------------- usage and budget
 
-    fn usage_rows(
+    pub(crate) fn usage_rows(
         &self,
         since: Option<i64>,
         until: Option<i64>,

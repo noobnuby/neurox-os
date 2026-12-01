@@ -282,6 +282,20 @@ async fn scenario(base: &Path) -> TestResult {
     assert_eq!(git_state(&g, &src).await?, before);
     assert!(!src.join("detached.txt").exists());
 
+    // The agent's own rollback restores the checkout but keeps its home
+    // (session and usage records, ADR 0009).
+    std::fs::write(src.join("a.txt"), "v4\n")?;
+    std::fs::write(src.join("target/new.bin"), "new")?;
+    std::fs::write(wt_dir.join("home/session.log"), "s3\n")?;
+    let back = snaps
+        .rollback_checkout(&g, &rec, &wt_dir, Some(&s1.id))
+        .await?;
+    assert_eq!(back.id, s1.id);
+    assert_eq!(git_state(&g, &src).await?, before);
+    assert_eq!(read(&src.join("a.txt"))?, "v1 dirty\n");
+    assert!(!src.join("target/new.bin").exists());
+    assert_eq!(read(&wt_dir.join("home/session.log"))?, "s3\n");
+
     // Unknown snapshot ids.
     let err = snaps
         .rollback(&g, &rec, &wt_dir, Some("1-1"))

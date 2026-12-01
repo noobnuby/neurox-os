@@ -84,6 +84,77 @@ fn schema_runs_with_the_main_database() -> R {
 }
 
 #[test]
+fn agent_views_are_scoped_to_the_worktree() -> R {
+    let f = Fixture::new()?;
+    let c = &f.collector;
+    c.record(
+        Some(&name("a")),
+        "oom_kill",
+        Severity::Error,
+        "OOM kill in a",
+    )?;
+    c.record(
+        Some(&name("b")),
+        "oom_kill",
+        Severity::Error,
+        "OOM kill in b",
+    )?;
+    c.record(None, "disk", Severity::Warning, "disk / exceeded 90%")?;
+    c.record(Some(&name("a")), "budget", Severity::Info, "info in a")?;
+
+    let scoped = c.agent_events(
+        &name("a"),
+        &AgentEventsParams {
+            since: Some(0),
+            ..Default::default()
+        },
+    )?;
+    let messages: Vec<&str> = scoped.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        ["OOM kill in a", "disk / exceeded 90%", "info in a"]
+    );
+    let all = c.agent_events(
+        &name("a"),
+        &AgentEventsParams {
+            since: Some(0),
+            limit: Some(2),
+            all: true,
+        },
+    )?;
+    assert_eq!(all.len(), 2, "limit keeps the newest");
+    assert_eq!(all[1].message, "info in a");
+
+    let status = c.status_for(&name("a"))?;
+    let recent: Vec<&str> = status.recent.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(recent, ["OOM kill in a", "disk / exceeded 90%"]);
+    assert!(status.memory_total_bytes > 0);
+    Ok(())
+}
+
+#[test]
+fn processes_of_a_scope_unit() -> R {
+    let f = Fixture::new()?;
+    let unit = "neurox-wt-a.scope";
+    let cg = f.dir.path().join("cgroup").join(unit);
+    fs::create_dir_all(&cg)?;
+    fs::write(cg.join("cgroup.procs"), "77\n")?;
+    let pdir = f.proc().join("77");
+    fs::create_dir_all(&pdir)?;
+    fs::write(
+        pdir.join("stat"),
+        "77 (sleep) S 1 1 1 0 -1 0 0 0 0 0 10 10 0 0 20 0 1 0 1 1 1",
+    )?;
+    fs::write(pdir.join("status"), "VmRSS:\t4 kB\nNSpid:\t77\n")?;
+    fs::write(pdir.join("cmdline"), b"sleep\x00100\x00")?;
+    let procs = f.collector.processes(unit);
+    assert_eq!(procs.len(), 1);
+    assert_eq!(procs[0].command, "sleep 100");
+    assert!(f.collector.processes("neurox-wt-missing.scope").is_empty());
+    Ok(())
+}
+
+#[test]
 fn record_returns_the_stored_event() -> R {
     let f = Fixture::new()?;
     let wt = name("login-fix");

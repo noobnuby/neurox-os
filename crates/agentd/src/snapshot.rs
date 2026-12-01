@@ -36,6 +36,15 @@ pub use store::{SnapshotRecord, Store};
 /// Tables owned by this module; executed by `Db::open`.
 pub const SCHEMA: &str = store::SCHEMA;
 
+/// What a rollback restores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RollbackScope {
+    /// The whole subvolume: checkout and agent home.
+    Worktree,
+    /// The checkout only.
+    Checkout,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CreateOptions {
     /// Taken automatically (hook, resume, review) rather than requested.
@@ -405,6 +414,34 @@ impl Snapshots {
         worktree_dir: &Path,
         id: Option<&str>,
     ) -> Result<SnapshotInfo, RpcError> {
+        self.rollback_in(git, rec, worktree_dir, id, RollbackScope::Worktree)
+            .await
+    }
+
+    /// [`Snapshots::rollback`] of the checkout only (`src/`, HEAD and the
+    /// index), keeping the agent's home: what an agent asks for with the
+    /// `snapshot_rollback` tool while it runs. Its home holds its session
+    /// and the usage records budgets are computed from, which must not go
+    /// back in time (ADR 0009).
+    pub async fn rollback_checkout(
+        &self,
+        git: &Git,
+        rec: &WtRecord,
+        worktree_dir: &Path,
+        id: Option<&str>,
+    ) -> Result<SnapshotInfo, RpcError> {
+        self.rollback_in(git, rec, worktree_dir, id, RollbackScope::Checkout)
+            .await
+    }
+
+    async fn rollback_in(
+        &self,
+        git: &Git,
+        rec: &WtRecord,
+        worktree_dir: &Path,
+        id: Option<&str>,
+        scope: RollbackScope,
+    ) -> Result<SnapshotInfo, RpcError> {
         let name = &rec.info.name;
         let snap = self.find(name, id)?;
         let snap_path = self.path(name, &snap.info.id);
@@ -422,7 +459,27 @@ impl Snapshots {
         };
 
         // 1. Files, including untracked and ignored ones (build outputs).
-        run_tool("rsync", rsync_argv(&snap_path, worktree_dir)).await?;
+        let (from, to) = match scope {
+            RollbackScope::Worktree => (snap_path.clone(), worktree_dir.to_path_buf()),
+            RollbackScope::Checkout => {
+                let rel = rec.info.path.strip_prefix(worktree_dir).map_err(|_| {
+                    failed(format!(
+                        "checkout {} is not inside {}",
+                        rec.info.path.display(),
+                        worktree_dir.display()
+                    ))
+                })?;
+                (snap_path.join(rel), rec.info.path.clone())
+            }
+        };
+        if !from.is_dir() {
+            return Err(failed(format!(
+                "snapshot {} has no {}",
+                snap.info.id,
+                from.display()
+            )));
+        }
+        run_tool("rsync", rsync_argv(&from, &to)).await?;
 
         // 2. HEAD (and the branch it points to).
         let checkout = &rec.info.path;
