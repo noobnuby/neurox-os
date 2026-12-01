@@ -108,9 +108,10 @@ pkgs.testers.runNixOSTest {
 
     with subtest("project skills come from the committed base, not the checkout"):
         server.succeed(
-            "runuser -u neurox -- sh -c 'mkdir -p /home/neurox/sk/deploy-notes && printf "
-            + shlex.quote("---\nname: deploy-notes\ndescription: How this project deploys.\n---\nUse make deploy.\n")
-            + " > /home/neurox/sk/deploy-notes/SKILL.md'"
+            "mkdir -p /home/neurox/sk/deploy-notes && cat > /home/neurox/sk/deploy-notes/SKILL.md <<'EOF'\n"
+            "---\nname: deploy-notes\ndescription: How this project deploys.\n---\nUse make deploy.\n"
+            "EOF\n"
+            "chown -R neurox: /home/neurox/sk"
         )
         neurox("project skill add /home/neurox/sk/deploy-notes --repo /home/neurox/proj")
         listed = {s["name"]: s for s in json.loads(neurox("project skill list --json --repo /home/neurox/proj"))}
