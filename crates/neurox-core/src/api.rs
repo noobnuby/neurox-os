@@ -43,6 +43,10 @@ pub mod error_code {
     pub const INVALID_STATE: i32 = 1003;
     pub const NOT_LOGGED_IN: i32 = 1004;
     pub const FAILED: i32 = 1005;
+    /// A human denied the action (CLI exit code 3).
+    pub const APPROVAL_DENIED: i32 = 1006;
+    /// The worktree is over its budget (CLI exit code 4).
+    pub const BUDGET_EXCEEDED: i32 = 1007;
 }
 
 // ---------------------------------------------------------------- agentd
@@ -545,6 +549,301 @@ method!(
 method!(
     /// Send line-level feedback to the agent.
     ReviewComment, "review.comment", ReviewCommentParams => ()
+);
+
+// ------------------------------------------------------------- approvals
+
+/// Kinds of outside-effect actions (docs/spec.md §11, ADR 0007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    GitPush,
+    PrCreate,
+    Merge,
+    Network,
+    McpAdd,
+    SkillChange,
+    SystemChange,
+    BudgetRaise,
+}
+
+impl ApprovalKind {
+    pub const ALL: [ApprovalKind; 8] = [
+        ApprovalKind::GitPush,
+        ApprovalKind::PrCreate,
+        ApprovalKind::Merge,
+        ApprovalKind::Network,
+        ApprovalKind::McpAdd,
+        ApprovalKind::SkillChange,
+        ApprovalKind::SystemChange,
+        ApprovalKind::BudgetRaise,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApprovalKind::GitPush => "git_push",
+            ApprovalKind::PrCreate => "pr_create",
+            ApprovalKind::Merge => "merge",
+            ApprovalKind::Network => "network",
+            ApprovalKind::McpAdd => "mcp_add",
+            ApprovalKind::SkillChange => "skill_change",
+            ApprovalKind::SystemChange => "system_change",
+            ApprovalKind::BudgetRaise => "budget_raise",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == s)
+    }
+}
+
+impl fmt::Display for ApprovalKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Policy for an action or a network host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+    Ask,
+    Deny,
+}
+
+impl Decision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Decision::Allow => "allow",
+            Decision::Ask => "ask",
+            Decision::Deny => "deny",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [Decision::Allow, Decision::Ask, Decision::Deny]
+            .into_iter()
+            .find(|d| d.as_str() == s)
+    }
+}
+
+impl fmt::Display for Decision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalStatus {
+    Pending,
+    Approved,
+    Denied,
+    Expired,
+}
+
+impl ApprovalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApprovalStatus::Pending => "pending",
+            ApprovalStatus::Approved => "approved",
+            ApprovalStatus::Denied => "denied",
+            ApprovalStatus::Expired => "expired",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        [
+            ApprovalStatus::Pending,
+            ApprovalStatus::Approved,
+            ApprovalStatus::Denied,
+            ApprovalStatus::Expired,
+        ]
+        .into_iter()
+        .find(|d| d.as_str() == s)
+    }
+}
+
+impl fmt::Display for ApprovalStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// An approval request (spec §11: what, why, with which permissions, diff).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Approval {
+    pub id: i64,
+    pub worktree: Option<WtName>,
+    pub kind: ApprovalKind,
+    /// What will happen, e.g. `push neurox/login-fix to origin`.
+    pub summary: String,
+    /// Why, in the words of whoever asked.
+    pub reason: String,
+    /// Which permissions or credentials the action uses, e.g. `GITHUB_TOKEN`.
+    pub permissions: Vec<String>,
+    /// Diff or other details; may be long.
+    pub details: Option<String>,
+    pub status: ApprovalStatus,
+    /// `agent` or `user`.
+    pub requested_by: String,
+    pub created_at: i64,
+    pub decided_at: Option<i64>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApproveListParams {
+    /// Include decided requests (default: pending only).
+    #[serde(default)]
+    pub all: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRef {
+    pub id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalDecideParams {
+    pub id: i64,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PolicyEntry {
+    pub kind: ApprovalKind,
+    pub decision: Decision,
+}
+
+method!(
+    ApproveList, "approve.list", ApproveListParams => Vec<Approval>
+);
+method!(
+    ApproveShow, "approve.show", ApprovalRef => Approval
+);
+method!(
+    ApproveYes, "approve.yes", ApprovalDecideParams => Approval
+);
+method!(
+    ApproveNo, "approve.no", ApprovalDecideParams => Approval
+);
+method!(
+    ApprovePolicyGet, "approve.policy_get", () => Vec<PolicyEntry>
+);
+method!(
+    ApprovePolicySet, "approve.policy_set", PolicyEntry => PolicyEntry
+);
+
+// --------------------------------------------------------------- network
+
+/// A per-project network rule (ADR 0007; moves to project.toml in M4).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRule {
+    /// Repository top level.
+    pub project: PathBuf,
+    /// Exact host or `*.suffix`.
+    pub pattern: String,
+    pub decision: Decision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkRuleParams {
+    /// Any path inside the repository.
+    pub repo: PathBuf,
+    pub pattern: String,
+    pub decision: Decision,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkListParams {
+    pub repo: PathBuf,
+}
+
+method!(
+    ProjectNetworkSet, "project.network_set", NetworkRuleParams => NetworkRule
+);
+method!(
+    ProjectNetworkList, "project.network_list", NetworkListParams => Vec<NetworkRule>
+);
+
+// --------------------------------------------------------------- secrets
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretSetParams {
+    /// `[A-Z][A-Z0-9_]*`, e.g. `GITHUB_TOKEN`.
+    pub name: String,
+    pub value: Secret,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretRef {
+    pub name: String,
+}
+
+/// Metadata only; values never leave agentd.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecretInfo {
+    pub name: String,
+    pub updated_at: i64,
+}
+
+method!(
+    SecretSet, "secret.set", SecretSetParams => SecretInfo
+);
+method!(
+    SecretRm, "secret.rm", SecretRef => ()
+);
+method!(
+    SecretList, "secret.list", () => Vec<SecretInfo>
+);
+
+// ------------------------------------------------------- external actions
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewPrParams {
+    pub name: WtName,
+    /// Default: the last commit subject of the branch.
+    pub title: Option<String>,
+    pub body: Option<String>,
+    #[serde(default)]
+    pub draft: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrInfo {
+    pub url: String,
+    pub number: u64,
+    pub branch: String,
+    pub base: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewMergeParams {
+    pub name: WtName,
+    /// On conflicts, ask the agent to resolve them instead of failing.
+    #[serde(default)]
+    pub resolve: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MergeResult {
+    pub merged: bool,
+    /// Merge commit, when merged.
+    pub commit: Option<String>,
+    /// Conflicting paths, when not merged.
+    pub conflicts: Vec<String>,
+    pub message: String,
+}
+
+method!(
+    /// Push the branch and open a pull request (GitHub).
+    ReviewPr, "review.pr", ReviewPrParams => PrInfo
+);
+method!(
+    /// Merge the worktree branch into its base branch.
+    ReviewMerge, "review.merge", ReviewMergeParams => MergeResult
 );
 
 #[cfg(test)]

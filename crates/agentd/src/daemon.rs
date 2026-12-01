@@ -58,22 +58,22 @@ pub struct Daemon {
     db: Mutex<Db>,
     pub(crate) human: HumanUser,
     pub(crate) exe: PathBuf,
-    policy: Arc<Policy>,
+    pub(crate) policy: Arc<Policy>,
     net_log: proxy::NetLogger,
     pub(crate) boot_id: String,
-    secrets: SecretStore,
+    pub(crate) secrets: SecretStore,
     proxies: Mutex<HashMap<String, JoinHandle<()>>>,
     monitors: Mutex<HashMap<String, JoinHandle<()>>>,
     /// Agent-socket servers (ADR 0006), one per live worktree.
-    #[allow(dead_code)] // TODO(M2 lead): used by agent_server
     pub(crate) agent_servers: Mutex<HashMap<String, JoinHandle<()>>>,
     /// Serializes lifecycle changes (create/stop/resume/rm/recover).
     pub(crate) lifecycle: tokio::sync::Mutex<()>,
     pub(crate) git: util::Git,
     pub(crate) collector: Arc<crate::collector::Collector>,
     pub(crate) snapshots: crate::snapshot::Snapshots,
-    #[allow(dead_code)] // TODO(M2 lead): used by agent_server
     pub(crate) retry: crate::verify::RetryTracker,
+    pub(crate) approvals: crate::approval::Approvals,
+    pub(crate) netrules: crate::netrules::NetRules,
 }
 
 /// Result of running an external command.
@@ -99,6 +99,8 @@ impl Daemon {
             collector: Arc::new(crate::collector::Collector::new(&cfg)),
             snapshots: crate::snapshot::Snapshots::new(&cfg),
             retry: crate::verify::RetryTracker::new(&cfg.db_path()),
+            approvals: crate::approval::Approvals::new(&cfg),
+            netrules: crate::netrules::NetRules::new(&cfg),
             cfg,
             db: Mutex::new(db),
             human,
@@ -126,13 +128,14 @@ impl Daemon {
 
     /// Creates the directories agentd owns.
     pub fn prepare_dirs(&self) -> std::io::Result<()> {
-        let dirs: [(PathBuf, u32); 6] = [
+        let dirs: [(PathBuf, u32); 7] = [
             (self.cfg.state_dir.clone(), 0o755),
             (self.cfg.worktrees_dir(), 0o755),
             (self.cfg.snapshots_dir(), 0o755),
             (self.cfg.state_dir.join("state"), 0o700),
             (self.cfg.run_dir.join("wt"), 0o700),
             (self.cfg.proxy_dir.clone(), 0o755),
+            (self.cfg.agent_dir.clone(), 0o755),
         ];
         for (dir, mode) in dirs {
             std::fs::create_dir_all(&dir)?;
@@ -198,6 +201,24 @@ impl Daemon {
             })?),
             None => None,
         };
+        // Budgets are checked here, not silently ignored later; a child may
+        // not exceed its parent's budget (docs/spec.md §7).
+        if let Some(budget) = &p.budget {
+            let usd = crate::usage::parse_budget(budget)
+                .map_err(|e| api_err(RpcError::INVALID_PARAMS, e))?;
+            let parent_budget = parent
+                .as_ref()
+                .and_then(|pr| pr.info.budget.as_deref())
+                .and_then(|b| crate::usage::parse_budget(b).ok());
+            if let Some(limit) = parent_budget {
+                if usd > limit {
+                    return Err(api_err(
+                        RpcError::INVALID_PARAMS,
+                        format!("budget ${usd:.2} exceeds the parent's budget ${limit:.2}"),
+                    ));
+                }
+            }
+        }
         let agent = match p.agent {
             Some(agent) => agent,
             None => self.db()?.setting("agent.default")?.value,
@@ -363,9 +384,24 @@ impl Daemon {
         let ws = neurox_adapters::Workspace {
             src: &rec.info.path,
             home: &home,
+            hook: &self.exe,
         };
         for file in adapter.home_files(ws, credential.as_ref().map(|c| c.expose())) {
             let path = home.join(&file.path);
+            // Create missing parents inside home, owned by the user.
+            let mut missing = Vec::new();
+            let mut dir = path.parent();
+            while let Some(d) = dir {
+                if d == home || d.exists() {
+                    break;
+                }
+                missing.push(d.to_path_buf());
+                dir = d.parent();
+            }
+            for d in missing.iter().rev() {
+                std::fs::create_dir(d).map_err(io_failed("creating agent home"))?;
+                self.chown_human(d)?;
+            }
             std::fs::write(&path, file.contents).map_err(io_failed("writing agent home"))?;
             self.chown_human(&path)?;
         }
@@ -374,7 +410,7 @@ impl Daemon {
 
     // ------------------------------------------------------------- start
 
-    async fn start_proxy(&self, name: &WtName) -> Result<(), RpcError> {
+    async fn start_proxy(self: &Arc<Self>, name: &WtName) -> Result<(), RpcError> {
         use std::os::unix::fs::PermissionsExt as _;
         let id = name.id();
         if let Some(handle) = self.lock_map(&self.proxies)?.remove(&id) {
@@ -392,7 +428,7 @@ impl Daemon {
         let handle = tokio::spawn(proxy::serve(
             listener,
             name.to_string(),
-            self.policy.clone(),
+            self.network_gate(name),
             self.net_log.clone(),
         ));
         self.lock_map(&self.proxies)?.insert(id, handle);
@@ -433,13 +469,48 @@ impl Daemon {
 
     pub(crate) fn stop_tasks(&self, name: &WtName) {
         let id = name.id();
-        for map in [&self.proxies, &self.monitors] {
+        for map in [&self.proxies, &self.monitors, &self.agent_servers] {
             if let Ok(mut map) = map.lock() {
                 if let Some(handle) = map.remove(&id) {
                     handle.abort();
                 }
             }
         }
+    }
+
+    /// The sandbox for this worktree running `command`.
+    pub(crate) fn sandbox_plan(&self, rec: &WtRecord, command: Vec<String>) -> SandboxPlan {
+        let id = rec.info.name.id();
+        SandboxPlan {
+            worktree_dir: self.wt_dir(&rec.info.name),
+            src_dir: rec.info.path.clone(),
+            gitdir: rec.gitdir.clone(),
+            proxy_dir: self.cfg.wt_proxy_dir(&id),
+            agent_dir: self.cfg.wt_agent_dir(&id),
+            exe: self.exe.clone(),
+            command,
+            id,
+        }
+    }
+
+    /// Environment inside the sandbox: base, adapter, and the credential
+    /// (the documented adapter exception, ADR 0004).
+    pub(crate) fn sandbox_env(
+        &self,
+        rec: &WtRecord,
+        adapter: &dyn neurox_adapters::Adapter,
+    ) -> Result<Vec<(String, String)>, RpcError> {
+        let home = self.wt_dir(&rec.info.name).join("home");
+        let mut env = sandbox::base_env(rec.info.name.as_str(), &home, &self.exe);
+        env.extend(adapter.env());
+        if let Some(credential) = self
+            .secrets
+            .load(&rec.info.agent)
+            .map_err(io_failed("reading credential"))?
+        {
+            env.extend(adapter.credential_env(credential.expose()));
+        }
+        Ok(env)
     }
 
     /// Starts proxy, shim (in a transient scope) and monitor.
@@ -459,32 +530,15 @@ impl Daemon {
         let _ = std::fs::remove_file(self.exit_file(name));
 
         self.start_proxy(name).await?;
+        crate::agent_server::start(self, name)?;
 
-        let wt_dir = self.wt_dir(name);
-        let home = wt_dir.join("home");
         let command = if resume {
             adapter.resume_command()
         } else {
             adapter.start_command(rec.prompt.as_deref())
         };
-        let plan = SandboxPlan {
-            id: id.clone(),
-            worktree_dir: wt_dir.clone(),
-            src_dir: rec.info.path.clone(),
-            gitdir: rec.gitdir.clone(),
-            proxy_dir: self.cfg.wt_proxy_dir(&id),
-            exe: self.exe.clone(),
-            command,
-        };
-        let mut env = sandbox::base_env(name.as_str(), &home);
-        env.extend(adapter.env());
-        if let Some(credential) = self
-            .secrets
-            .load(&rec.info.agent)
-            .map_err(io_failed("reading credential"))?
-        {
-            env.extend(adapter.credential_env(credential.expose()));
-        }
+        let plan = self.sandbox_plan(rec, command);
+        let env = self.sandbox_env(rec, adapter)?;
         let socket = self.cfg.shim_socket(&id);
         let _ = std::fs::remove_file(&socket);
         let spec = ShimSpec {
@@ -522,7 +576,10 @@ impl Daemon {
         cmd.args(["--scope", "--quiet", "--collect", "--unit", &unit])
             .arg(format!("--description=neurox worktree {name}"))
             .arg(format!("--property=MemoryMax={}", r.memory))
-            .arg(format!("--property=TasksMax={}", r.tasks));
+            .arg(format!("--property=TasksMax={}", r.tasks))
+            // One OOM-killed command must not stop the whole worktree; the
+            // agent gets the event as context instead (docs/spec.md §6).
+            .arg("--property=OOMPolicy=continue");
         if !r.cpu_quota.is_empty() {
             cmd.arg(format!("--property=CPUQuota={}", r.cpu_quota));
         }
@@ -623,14 +680,29 @@ impl Daemon {
         if !rec.info.status.is_live() {
             return; // stopped on purpose
         }
+        // "Done" means the verification passes (docs/spec.md §6).
+        let verify = match code {
+            Some(0) => self.final_verify(&rec).await,
+            _ => None,
+        };
         let (status, change) = match code {
-            Some(0) => (
-                WtStatus::Done,
-                StatusChange {
-                    exit_code: Some(0),
-                    ..Default::default()
-                },
-            ),
+            Some(0) => match verify {
+                Some(Err(error)) => (
+                    WtStatus::Failed,
+                    StatusChange {
+                        exit_code: Some(0),
+                        error: Some(error),
+                        ..Default::default()
+                    },
+                ),
+                Some(Ok(())) | None => (
+                    WtStatus::Done,
+                    StatusChange {
+                        exit_code: Some(0),
+                        ..Default::default()
+                    },
+                ),
+            },
             Some(code) => (
                 WtStatus::Failed,
                 StatusChange {
@@ -652,12 +724,85 @@ impl Daemon {
                 tracing::warn!(%name, error = %e, "recording agent exit");
             }
         }
-        if let Ok(mut proxies) = self.proxies.lock() {
-            if let Some(handle) = proxies.remove(&name.id()) {
-                handle.abort();
+        for map in [&self.proxies, &self.agent_servers] {
+            if let Ok(mut map) = map.lock() {
+                if let Some(handle) = map.remove(&name.id()) {
+                    handle.abort();
+                }
             }
         }
         tracing::info!(%name, ?code, %status, "agent finished");
+    }
+
+    /// Runs `[verify]` in a fresh sandbox after the agent exited with 0.
+    /// `None` when the project has no verify commands.
+    async fn final_verify(&self, rec: &WtRecord) -> Option<Result<(), String>> {
+        let name = &rec.info.name;
+        match crate::verify::read_spec(&rec.info.path) {
+            Ok(spec) if spec.steps.is_empty() => return None,
+            Ok(_) => {}
+            Err(e) => return Some(Err(format!("project.toml: {e}"))),
+        }
+        let adapter = neurox_adapters::get(&rec.info.agent)?;
+        let env = match self.sandbox_env(rec, adapter) {
+            Ok(env) => env,
+            Err(e) => return Some(Err(e.message)),
+        };
+        let exe = self.exe.to_string_lossy().into_owned();
+        let plan = self.sandbox_plan(rec, vec![exe, "hook".into(), "verify".into()]);
+        let mut argv = vec![
+            "setpriv".to_owned(),
+            format!("--reuid={}", self.human.uid),
+            format!("--regid={}", self.human.gid),
+            "--clear-groups".to_owned(),
+            "--".to_owned(),
+        ];
+        argv.extend(plan.argv_no_tty());
+        let log = match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.transcript(name))
+        {
+            Ok(file) => file,
+            Err(e) => return Some(Err(format!("opening transcript: {e}"))),
+        };
+        let log_err = match log.try_clone() {
+            Ok(file) => file,
+            Err(e) => return Some(Err(format!("opening transcript: {e}"))),
+        };
+        let r = &self.cfg.resources;
+        let unit = format!("neurox-wt-{}-verify.scope", name.id());
+        let _ = self.systemctl(&["reset-failed", &unit]).await;
+        let mut cmd = Command::new("systemd-run");
+        cmd.args(["--scope", "--quiet", "--collect", "--unit", &unit])
+            .arg(format!("--property=MemoryMax={}", r.memory))
+            .arg(format!("--property=TasksMax={}", r.tasks))
+            // One OOM-killed command must not stop the whole worktree; the
+            // agent gets the event as context instead (docs/spec.md §6).
+            .arg("--property=OOMPolicy=continue")
+            .arg("--")
+            .args(&argv)
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::null())
+            .stdout(Stdio::from(log))
+            .stderr(Stdio::from(log_err))
+            .kill_on_drop(true);
+        let _ = self
+            .db()
+            .map(|mut db| db.add_event(name, util::now(), "verify", "final verification started"));
+        let status = match cmd.status().await {
+            Ok(status) => status,
+            Err(e) => return Some(Err(format!("starting verification: {e}"))),
+        };
+        Some(if status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "verification failed (exit {}); see `neurox wt logs {name} --transcript`",
+                crate::confine::exit_code(status)
+            ))
+        })
     }
 
     // -------------------------------------------------------- stop/resume
@@ -763,6 +908,11 @@ impl Daemon {
         let _ = self.git_out(&rec.info.repo, &["worktree", "prune"]).await;
         let _ = std::fs::remove_dir_all(self.state_dir(name));
         let _ = std::fs::remove_dir_all(self.cfg.wt_proxy_dir(&name.id()));
+        // Snapshot files stay (retention, M7); their rows go with the worktree
+        // so a new worktree of the same name starts with an empty list.
+        if let Err(e) = self.snapshots.forget(name) {
+            tracing::warn!(%name, error = %e.message, "forgetting snapshot rows");
+        }
         self.db()?.delete(name, util::now())?;
         Ok(())
     }
@@ -991,6 +1141,7 @@ impl Daemon {
             let socket = self.cfg.shim_socket(&name.id());
             if status.is_live() && UnixStream::connect(&socket).await.is_ok() {
                 self.start_proxy(&name).await?;
+                crate::agent_server::start(self, &name)?;
                 self.start_monitor(name.clone())?;
                 self.db()?.add_event(
                     &name,

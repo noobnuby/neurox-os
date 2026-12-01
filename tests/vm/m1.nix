@@ -21,6 +21,8 @@ pkgs.testers.runNixOSTest {
     neurox.sshKeys = [ keys.snakeOilPublicKey ];
     neurox.agents.claude.enable = false;
     services.agentd.network.allow = [ "web" ];
+    # M1 semantics: a fixed allow list, everything else refused (no ask flow).
+    services.agentd.network.default = "deny";
     services.agentd.resources.memory = "512M";
     environment.systemPackages = [ pkgs.python3 pkgs.curl pkgs.sqlite ];
     virtualisation.memorySize = 2048;
@@ -98,8 +100,10 @@ pkgs.testers.runNixOSTest {
         server.succeed("echo sk-ant-api03-neurox-test-secret | runuser -u neurox -- neurox agent login claude")
         agents = {a["name"]: a for a in json.loads(neurox("agent list --json"))}
         assert agents["claude"]["logged_in"], agents
-        server.succeed("test \"$(stat -c '%a %U' /var/lib/neurox/secrets/agents/claude)\" = '600 root'")
-        server.fail("runuser -u neurox -- cat /var/lib/neurox/secrets/agents/claude")
+        # Encrypted since M3 (ADR 0007): agents/<agent>.enc, root-only.
+        server.succeed("test \"$(stat -c '%a %U' /var/lib/neurox/secrets/agents/claude.enc)\" = '600 root'")
+        server.fail("grep -r neurox-test-secret /var/lib/neurox/secrets")
+        server.fail("runuser -u neurox -- cat /var/lib/neurox/secrets/agents/claude.enc")
         server.fail("journalctl -u agentd | grep neurox-test-secret >/dev/null")
         neurox("agent logout claude")
 

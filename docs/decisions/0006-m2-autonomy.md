@@ -56,8 +56,12 @@ M5's MCP server will be built on the same socket.
 ## Checkpoints
 
 - A checkpoint = read-only btrfs snapshot of the worktree subvolume
-  (`/var/lib/neurox/snapshots/<id>/<snap>`) + `meta.json` (HEAD commit,
-  branch, copy of the worktree's git index, reason, time).
+  (`/var/lib/neurox/snapshots/<id>/<snap>`) + a row in the `snapshots`
+  table (HEAD commit, the ref HEAD pointed to, branch, reason, auto flag,
+  time, change fingerprint) + `<snap>.index`, a copy of the worktree.s git
+  index (it lives in the main repository, outside the subvolume). SQLite
+  instead of a `meta.json` file: listing and deduplication are queries, and
+  writes are atomic. `wt rm` drops the rows; the files stay until `sys gc`.
 - **Rollback keeps the subvolume** (the running sandbox has it bind-mounted):
   `rsync -aHAX --delete` from the snapshot into the live subvolume, then
   restore HEAD (`git update-ref`) and the index file. Result: files and build

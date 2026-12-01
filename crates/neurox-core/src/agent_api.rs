@@ -131,6 +131,54 @@ pub struct VerifyOutcome {
     pub retry_limit_reached: bool,
 }
 
+/// An agent asks a human for permission (ADR 0007).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalRequest {
+    pub kind: crate::api::ApprovalKind,
+    /// What will happen.
+    pub summary: String,
+    /// Why the agent wants it.
+    pub reason: String,
+    #[serde(default)]
+    pub details: Option<String>,
+}
+
+/// The human's answer. A denial is also returned as the error
+/// `APPROVAL_DENIED` by actions that cannot proceed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalAnswer {
+    pub id: i64,
+    pub status: crate::api::ApprovalStatus,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushParams {
+    /// Why the agent wants to push.
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrCreateParams {
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub draft: bool,
+}
+
+method!(
+    /// Ask a human; waits for the decision.
+    RequestApproval, "agent.request_approval", ApprovalRequest => ApprovalAnswer
+);
+method!(
+    /// Push this worktree's branch, after approval; agentd holds the token.
+    Push, "agent.push", PushParams => ApprovalAnswer
+);
+method!(
+    /// Push and open a pull request, after approval.
+    PrCreate, "agent.pr_create", PrCreateParams => crate::api::PrInfo
+);
+
 method!(
     /// Fresh state summary for this worktree.
     Context, "agent.context", () => AgentContext

@@ -33,6 +33,8 @@ pub struct SandboxPlan {
     pub gitdir: PathBuf,
     /// Host directory holding the worktree's proxy socket.
     pub proxy_dir: PathBuf,
+    /// Host directory holding the worktree's agent socket (ADR 0006).
+    pub agent_dir: PathBuf,
     /// The agentd executable (in the Nix store, visible inside).
     pub exe: PathBuf,
     /// The agent's argv.
@@ -100,6 +102,9 @@ impl SandboxPlan {
             "--ro-bind".to_owned(),
             s(&self.proxy_dir),
             SANDBOX_PROXY_DIR.to_owned(),
+            "--ro-bind".to_owned(),
+            s(&self.agent_dir),
+            neurox_core::agent_api::SANDBOX_AGENT_DIR.to_owned(),
             "--chdir".to_owned(),
             s(&self.src_dir),
             "--".to_owned(),
@@ -126,12 +131,19 @@ impl SandboxPlan {
         a.extend(self.command.iter().cloned());
         a
     }
+
+    /// argv for a run without a terminal (final verify): no `setsid -c`.
+    pub fn argv_no_tty(&self) -> Vec<String> {
+        self.argv().into_iter().skip(2).collect()
+    }
 }
 
 /// Environment of every sandboxed agent (the adapter adds its own).
-pub fn base_env(name: &str, home: &Path) -> Vec<(String, String)> {
+/// `hook` is the agentd binary, reachable inside through `/nix`.
+pub fn base_env(name: &str, home: &Path, hook: &Path) -> Vec<(String, String)> {
     let proxy = format!("http://{PROXY_LISTEN}");
     let mut env: Vec<(String, String)> = vec![
+        ("NEUROX_HOOK".into(), s(hook)),
         ("HOME".into(), s(home)),
         (
             "PATH".into(),
@@ -167,6 +179,7 @@ mod tests {
             src_dir: "/var/lib/neurox/worktrees/a/src".into(),
             gitdir: "/home/u/repo/.git".into(),
             proxy_dir: "/run/neurox-proxy/a".into(),
+            agent_dir: "/run/neurox-agent/a".into(),
             exe: "/nix/store/x/bin/agentd".into(),
             command: vec!["bash".into(), "-i".into()],
         }
@@ -251,7 +264,8 @@ mod tests {
 
     #[test]
     fn proxy_env_points_to_forwarder() {
-        let env = base_env("a", Path::new("/h"));
+        let env = base_env("a", Path::new("/h"), Path::new("/nix/store/x/bin/agentd"));
+        assert!(env.contains(&("NEUROX_HOOK".into(), "/nix/store/x/bin/agentd".into())));
         assert!(env.contains(&("HTTPS_PROXY".into(), "http://127.0.0.1:3128".into())));
         assert!(env.contains(&("HOME".into(), "/h".into())));
     }

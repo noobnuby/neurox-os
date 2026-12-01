@@ -20,10 +20,13 @@ pub struct Config {
     pub run_dir: PathBuf,
     /// Per-worktree proxy sockets; must be traversable by the human user.
     pub proxy_dir: PathBuf,
+    /// Per-worktree agent sockets (ADR 0006); traversable by the human user.
+    pub agent_dir: PathBuf,
     pub network: NetworkConfig,
     pub resources: ResourceConfig,
     /// USD per million tokens, keyed by model id prefix (longest match wins).
     pub pricing: BTreeMap<String, Price>,
+    pub github: GitHubConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -31,6 +34,11 @@ pub struct Config {
 pub struct NetworkConfig {
     /// Host names reachable through the proxy: exact names or `*.suffix`.
     pub allow: Vec<String>,
+    /// For hosts neither in a project rule nor the allow list (spec §8
+    /// `ask = "*"`).
+    pub default: neurox_core::api::Decision,
+    /// How long a held connection waits for a human, in seconds.
+    pub ask_timeout_secs: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -51,9 +59,11 @@ impl Default for Config {
             state_dir: PathBuf::from("/var/lib/neurox"),
             run_dir: PathBuf::from("/run/agentd"),
             proxy_dir: PathBuf::from("/run/neurox-proxy"),
+            agent_dir: PathBuf::from("/run/neurox-agent"),
             network: NetworkConfig::default(),
             resources: ResourceConfig::default(),
             pricing: default_pricing(),
+            github: GitHubConfig::default(),
         }
     }
 }
@@ -62,6 +72,8 @@ impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
             allow: DEFAULT_ALLOW.iter().map(|s| (*s).to_owned()).collect(),
+            default: neurox_core::api::Decision::Ask,
+            ask_timeout_secs: 300,
         }
     }
 }
@@ -95,6 +107,26 @@ pub const DEFAULT_ALLOW: &[&str] = &[
     "files.pythonhosted.org",
     "cache.nixos.org",
 ];
+
+/// Where pull requests are opened (ADR 0007). Overridable for tests and
+/// GitHub Enterprise.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GitHubConfig {
+    /// Host name in remote URLs, e.g. `github.com`.
+    pub host: String,
+    /// REST API base URL.
+    pub api: String,
+}
+
+impl Default for GitHubConfig {
+    fn default() -> Self {
+        Self {
+            host: "github.com".to_owned(),
+            api: "https://api.github.com".to_owned(),
+        }
+    }
+}
 
 /// Model prices in USD per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
@@ -206,6 +238,9 @@ impl Config {
     }
     pub fn shim_socket(&self, id: &str) -> PathBuf {
         self.run_dir.join("wt").join(format!("{id}.sock"))
+    }
+    pub fn wt_agent_dir(&self, id: &str) -> PathBuf {
+        self.agent_dir.join(id)
     }
     pub fn wt_proxy_dir(&self, id: &str) -> PathBuf {
         self.proxy_dir.join(id)

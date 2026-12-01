@@ -19,6 +19,27 @@ pub struct Workspace<'a> {
     pub src: &'a Path,
     /// The agent's `$HOME`.
     pub home: &'a Path,
+    /// The `agentd` binary; `<hook> hook <kind>` talks to the agent socket
+    /// (ADR 0006). Also exported as `$NEUROX_HOOK`.
+    pub hook: &'a Path,
+}
+
+/// Instructions every agent gets about working on Neurox (a precursor of
+/// the M5 system skill).
+pub fn system_notes(hook: &Path) -> String {
+    let hook = hook.display();
+    format!(
+        "# Working on Neurox OS\n\n\
+         You run inside an isolated worktree sandbox. Inside it you may change anything.\n\n\
+         - Network: only allowed hosts are reachable, through the proxy in $HTTPS_PROXY.\n\
+         - Checkpoints are taken automatically before you edit files; a human can roll back.\n\
+         - When a command fails, first look at the system state: `{hook} hook context`\n\
+           (memory/OOM kills, disk, recent kernel errors). It is also shown automatically.\n\
+         - \"Fixed\" means the verification passes: run `{hook} hook verify`\n\
+           (the `[verify]` commands of project.toml). Do not claim success without it.\n\
+         - If the same error repeats 5 times, the worktree is stopped for a human.\n\
+         - Prefer APIs and CLIs over screens.\n"
+    )
 }
 
 /// A file the adapter wants in the agent's home before the first start.

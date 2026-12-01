@@ -10,7 +10,12 @@ let
   toml = pkgs.formats.toml { };
   agentdConfig = toml.generate "agentd.toml" {
     user = cfg.user;
-    network.allow = cfg.network.allow;
+    network = {
+      allow = cfg.network.allow;
+      default = cfg.network.default;
+      ask_timeout_secs = cfg.network.askTimeout;
+    };
+    github = { inherit (cfg.github) host api; };
     resources = {
       memory = cfg.resources.memory;
       tasks = cfg.resources.tasks;
@@ -42,6 +47,31 @@ in
       type = lib.types.str;
       default = "info";
       description = "`RUST_LOG` filter for agentd.";
+    };
+
+    network.default = lib.mkOption {
+      type = lib.types.enum [ "allow" "ask" "deny" ];
+      default = "ask";
+      description = "Hosts in no project rule and not in the allow list: ask a human (spec §8), allow or deny.";
+    };
+
+    network.askTimeout = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 300;
+      description = "Seconds a held connection waits for a human decision.";
+    };
+
+    github = {
+      host = lib.mkOption {
+        type = lib.types.str;
+        default = "github.com";
+        description = "Host name in GitHub remote URLs.";
+      };
+      api = lib.mkOption {
+        type = lib.types.str;
+        default = "https://api.github.com";
+        description = "GitHub REST API base URL (pull requests).";
+      };
     };
 
     network.allow = lib.mkOption {
@@ -104,7 +134,7 @@ in
       restartTriggers = [ agentdConfig ];
       environment.RUST_LOG = cfg.logLevel;
       # Tools agentd runs: git (as the user), btrfs, bwrap, setsid, rsync, systemd-run.
-      path = [ pkgs.git pkgs.btrfs-progs pkgs.bubblewrap pkgs.util-linux pkgs.rsync config.systemd.package ];
+      path = [ pkgs.git pkgs.btrfs-progs pkgs.bubblewrap pkgs.util-linux pkgs.rsync pkgs.curl config.systemd.package ];
       serviceConfig = {
         Type = "simple";
         ExecStart = "${cfg.package}/bin/agentd --socket /run/agentd/agentd.sock --config /etc/neurox/agentd.toml";
