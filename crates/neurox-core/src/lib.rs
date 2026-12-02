@@ -11,6 +11,7 @@ pub mod names;
 pub mod paths;
 pub mod rpc;
 pub mod stream;
+pub mod system_config;
 
 /// Version of the Neurox software, shared by all crates in the workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
