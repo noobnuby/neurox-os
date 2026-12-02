@@ -1,6 +1,6 @@
-# 0005. Kernel lockdown — open question
+# 0005. Kernel lockdown
 
-- Status: **open, needs a human decision** (spec §5 says lockdown stays on)
+- Status: accepted in part (see Decision); **스펙과 다름** until part B lands (spec §5 says lockdown stays on)
 - Date: 2026-11-30
 
 ## Facts
@@ -38,3 +38,18 @@
 
 Option 3 now, option 1 in M7 together with the image build and update
 signing, because both need the same key-management design.
+
+## Decision (2026-12-02, provisional)
+
+The project owner chose option 2, in two parts; it may change later:
+
+- **A, now:** module loading is locked once boot has finished
+  (`security.lockKernelModules`, behind the option `neurox.kernel.lockModules`,
+  default on). No custom kernel. Drivers not loaded by then (for example a
+  new kind of USB device plugged in later) stay unusable until the next boot;
+  modules needed later belong in `boot.kernelModules`. Checked by the M0 VM
+  test.
+- **B, in M7:** the lockdown LSM in `integrity` mode, switched on after
+  boot. nixpkgs 26.05 builds its kernel with `SECURITY_LOCKDOWN_LSM = no`
+  (checked in `pkgs/os-specific/linux/kernel/common-config.nix`), so this
+  needs a self-built kernel; it comes with the M7 image build.

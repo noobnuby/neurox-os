@@ -29,15 +29,28 @@ in
       default = true;
       description = "Install the Codex CLI for the `codex` adapter.";
     };
+
+    kernel.lockModules = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Refuse to load kernel modules once boot has finished
+        (docs/decisions/0005, part A). Hardware whose driver is not loaded by
+        then stays unusable until the next boot; add its module to
+        `boot.kernelModules` to load it at boot.
+      '';
+    };
   };
 
   config = {
     system.stateVersion = "26.05";
 
     # Latest LTS kernel (docs/spec.md §4). The kernel itself is not modified.
-    # STRICT_DEVMEM is on in the NixOS kernel. Lockdown is not: see
-    # docs/decisions/0005 (open question).
+    # STRICT_DEVMEM is on in the NixOS kernel. Lockdown (docs/decisions/0005):
+    # module loading is locked after boot now; the lockdown LSM needs a
+    # custom kernel and comes with the M7 image build.
     boot.kernelPackages = lib.mkDefault pkgs.linuxPackages;
+    security.lockKernelModules = cfg.kernel.lockModules;
     boot.supportedFilesystems = [ "btrfs" ];
     # Landlock must be an active LSM; agentd refuses to start agents without it.
     security.lsm = [ "landlock" ];

@@ -219,3 +219,12 @@ the agents' own prompts are turned off.
 - **Client timeout**: `agent.mcp_call` can wait up to 30 min for approvals;
   the in-sandbox client (`agentd hook` / `neurox mcp serve`) must use the
   approval timeout for it, like `agent.request_approval`.
+
+## Owner decisions (2026-12-02)
+
+- External MCP servers keep their own resource limits (their own scope),
+  not counted inside the worktree's limits.
+- Child worktrees created by agents are limited: `wt.max_depth` (default 3
+  levels below a top-level worktree) and `wt.max_children` (default 10
+  direct children), both changeable with `neurox config set`.
+- `api.openai.com` stays on the default network allow list for Codex.

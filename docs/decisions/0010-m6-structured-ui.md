@@ -246,3 +246,9 @@
   `x11rb` 0.13 in agentd. `zbus` 5.19 needs Rust 1.87 while the workspace
   still declares 1.83 (nixos-26.05's rustc is newer). The screenshot code is
   meant to be merged with part A's `neurox-screen`.
+
+## Owner decisions (2026-12-02)
+
+- `neurox screen view` has **no VNC password for now**: while a view is
+  open, any local process on the host can connect to the loopback relay.
+  A one-time password may be added later.
