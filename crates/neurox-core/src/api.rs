@@ -80,6 +80,8 @@ impl VersionInfo {
 #[serde(rename_all = "snake_case")]
 pub enum WtStatus {
     Creating,
+    /// Waiting for a free GPU (M7, ADR 0012).
+    Queued,
     Running,
     WaitingApproval,
     Paused,
@@ -89,8 +91,9 @@ pub enum WtStatus {
 }
 
 impl WtStatus {
-    pub const ALL: [WtStatus; 7] = [
+    pub const ALL: [WtStatus; 8] = [
         WtStatus::Creating,
+        WtStatus::Queued,
         WtStatus::Running,
         WtStatus::WaitingApproval,
         WtStatus::Paused,
@@ -102,6 +105,7 @@ impl WtStatus {
     pub fn as_str(self) -> &'static str {
         match self {
             WtStatus::Creating => "creating",
+            WtStatus::Queued => "queued",
             WtStatus::Running => "running",
             WtStatus::WaitingApproval => "waiting_approval",
             WtStatus::Paused => "paused",
@@ -120,7 +124,8 @@ impl WtStatus {
         use WtStatus::*;
         matches!(
             (self, next),
-            (Creating, Running | Failed)
+            (Creating, Queued | Running | Failed)
+                | (Queued, Running | Paused | Failed)
                 | (
                     Running,
                     WaitingApproval | Paused | Done | Failed | BudgetExceeded
@@ -484,6 +489,153 @@ method!(
 );
 method!(
     SysUsage, "sys.usage", SysUsageParams => UsageReport
+);
+
+// ------------------------------------------------- operations (M7, ADR 0012)
+
+/// What to do with running worktrees before an update reboots.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunningWorktrees {
+    /// Wait until none is running (default).
+    #[default]
+    Wait,
+    /// Stop them; they resume after the reboot when `wt.auto_resume` is on.
+    Stop,
+    /// Fail if any is running (the CLI asks the human, then retries).
+    Refuse,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysUpdateParams {
+    /// Flake to build the new system from; default `system.update_flake`.
+    #[serde(default)]
+    pub flake: Option<String>,
+    /// A system already built (store path of a NixOS toplevel), for offline
+    /// updates; skips building.
+    #[serde(default)]
+    pub system: Option<PathBuf>,
+    #[serde(default)]
+    pub running: RunningWorktrees,
+    /// Give up waiting for running worktrees after this many seconds.
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+    /// Reboot into the new system as soon as it is installed.
+    #[serde(default)]
+    pub reboot: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateState {
+    /// Nothing pending.
+    Idle,
+    /// Waiting for running worktrees.
+    Waiting,
+    Building,
+    /// Installed as a one-shot boot entry; reboot to try it.
+    ReadyToReboot,
+    /// Booted into the new system; the health check has not passed yet.
+    Trying,
+    /// The new system passed the health check and is the default.
+    Succeeded,
+    /// The new system failed; the previous one is running again.
+    RolledBack,
+    Failed,
+}
+
+/// The last or current update.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub state: UpdateState,
+    /// NixOS generation running now.
+    pub current_generation: u64,
+    /// Generation being tried or last tried.
+    pub target_generation: Option<u64>,
+    /// Store path of the target system.
+    pub target_system: Option<String>,
+    pub started_at: Option<i64>,
+    pub finished_at: Option<i64>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysRollbackParams {
+    /// Reboot right away (the CLI asks first unless `--yes`).
+    #[serde(default)]
+    pub reboot: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RollbackInfo {
+    pub from_generation: u64,
+    pub to_generation: u64,
+    pub reboot_required: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysGcParams {
+    /// Only list what would be removed.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+/// What `sys gc` removed (or would remove with `dry_run`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GcReport {
+    pub dry_run: bool,
+    /// `<worktree>/<snapshot id>`.
+    pub snapshots: Vec<String>,
+    /// Leftovers of removed worktrees.
+    pub worktrees: Vec<String>,
+    /// Dependency profiles no project references.
+    pub profiles: Vec<String>,
+    /// Bytes freed by the Nix store garbage collection.
+    pub store_bytes_freed: u64,
+    /// Root file system use before and after, in percent.
+    pub disk_percent_before: f32,
+    pub disk_percent_after: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SysBackupParams {
+    /// Directory to write the backup into (created if missing).
+    pub to: PathBuf,
+    /// Also export snapshots (`btrfs send`).
+    #[serde(default)]
+    pub snapshots: bool,
+    /// Also copy the encrypted secret store (never the master key).
+    #[serde(default)]
+    pub include_secrets: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupReport {
+    /// The backup's own directory, `<to>/neurox-backup-<timestamp>`.
+    pub path: PathBuf,
+    /// Files written, relative to `path`.
+    pub files: Vec<String>,
+    pub bytes: u64,
+}
+
+method!(
+    /// Build or take a new system, install it as a one-shot boot entry and
+    /// (optionally) reboot into it; the old one stays the default until the
+    /// new one passes its health check.
+    SysUpdate, "sys.update", SysUpdateParams => UpdateInfo
+);
+method!(
+    SysUpdateStatus, "sys.update_status", () => UpdateInfo
+);
+method!(
+    /// Make the previous generation the default.
+    SysRollback, "sys.rollback", SysRollbackParams => RollbackInfo
+);
+method!(
+    SysGc, "sys.gc", SysGcParams => GcReport
+);
+method!(
+    SysBackup, "sys.backup", SysBackupParams => BackupReport
 );
 
 // ------------------------------------------------------------- snapshots
