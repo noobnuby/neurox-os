@@ -29,8 +29,7 @@ toml_edit.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 zeroize.workspace = true
-png.workspace = true
-x11rb.workspace = true
+neurox-screen.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

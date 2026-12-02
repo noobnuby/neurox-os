@@ -13,7 +13,6 @@
 //! following symlinks ([`XSocket`]), and the socket is reached through
 //! `/proc/self/fd`.
 
-pub mod capture;
 pub mod view;
 
 use std::collections::HashMap;
@@ -216,9 +215,9 @@ impl Daemon {
         let (png, width, height) = tokio::task::spawn_blocking(move || {
             let socket = XSocket::open(&proc_root, rec.host_pid, rec.display)
                 .map_err(|e| util::failed(format!("opening the X display: {e}")))?;
-            let image =
-                capture::capture_rgb(&socket.path()).map_err(|e| util::failed(e.to_string()))?;
-            capture::fit(image, max_png).map_err(|e| util::failed(e.to_string()))
+            let image = neurox_screen::capture_rgb(&socket.path())
+                .map_err(|e| util::failed(e.to_string()))?;
+            neurox_screen::fit(image, max_png).map_err(|e| util::failed(e.to_string()))
         })
         .await
         .map_err(|e| util::failed(format!("capturing: {e}")))??;
