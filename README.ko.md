@@ -70,7 +70,7 @@ Nix(flakes 사용)가 설치된 Linux가 필요합니다. KVM을 강력히 권�
 
 ```nix
 {
-  inputs.neurox.url = "github:<owner>/neurox";
+  inputs.neurox.url = "github:noobnuby/neurox-os";
 
   outputs = { nixpkgs, neurox, ... }: {
     nixosConfigurations.myserver = nixpkgs.lib.nixosSystem {

@@ -72,7 +72,7 @@ Requires Linux with Nix (flakes enabled); KVM is strongly recommended.
 
 ```nix
 {
-  inputs.neurox.url = "github:<owner>/neurox";
+  inputs.neurox.url = "github:noobnuby/neurox-os";
 
   outputs = { nixpkgs, neurox, ... }: {
     nixosConfigurations.myserver = nixpkgs.lib.nixosSystem {
