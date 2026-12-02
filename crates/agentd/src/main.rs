@@ -21,6 +21,10 @@ struct Args {
     /// Configuration file.
     #[arg(long, default_value = agentd::config::DEFAULT_CONFIG_PATH)]
     config: PathBuf,
+
+    /// Settings derived from neurox.toml at first boot, layered over --config.
+    #[arg(long, default_value = agentd::config::DEFAULT_LOCAL_CONFIG_PATH)]
+    local_config: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]
@@ -125,7 +129,10 @@ fn main() -> ExitCode {
         }
         Some(Cmd::Serve) | None => {
             init_tracing();
-            report(runtime().and_then(|rt| rt.block_on(serve(args.socket, args.config))))
+            report(
+                runtime()
+                    .and_then(|rt| rt.block_on(serve(args.socket, args.config, args.local_config))),
+            )
         }
     }
 }
@@ -140,9 +147,17 @@ fn report(result: anyhow::Result<()>) -> ExitCode {
     }
 }
 
-async fn serve(socket: PathBuf, config: PathBuf) -> anyhow::Result<()> {
-    let cfg = agentd::config::Config::load(&config)?;
+async fn serve(socket: PathBuf, config: PathBuf, local_config: PathBuf) -> anyhow::Result<()> {
+    let cfg = agentd::config::Config::load_layered(&config, &local_config)?;
     let human = agentd::util::HumanUser::lookup(&cfg.user)?;
+    // Credentials the installer left behind (ADR 0012).
+    let import = agentd::secrets::SecretStore::new(&cfg.secrets_dir())
+        .import_credentials(&cfg.state_dir.join("import"), |agent| {
+            neurox_adapters::get(agent).is_some_and(|a| a.needs_login())
+        });
+    if let Err(e) = import {
+        tracing::error!(error = %e, "importing installer credentials failed");
+    }
     let exe = std::env::current_exe().context("locating agentd executable")?;
     std::fs::create_dir_all(&cfg.state_dir)?;
     let db = agentd::db::Db::open(&cfg.db_path())?;

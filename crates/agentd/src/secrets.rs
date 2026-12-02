@@ -96,6 +96,68 @@ impl SecretStore {
             && (self.enc_path(Kind::Agent, agent).is_file() || self.plaintext_path(agent).is_file())
     }
 
+    /// Moves credentials the installer left in `dir` (`<agent>.key`, owned
+    /// by us, mode 0600 or stricter) into the store and removes the files
+    /// (ADR 0012). A credential already in the store wins over the file.
+    /// Files that are not safe to trust (symlinks, other owners, readable by
+    /// others, unknown agents) are left in place with a warning. Returns the
+    /// agents imported.
+    pub fn import_credentials(
+        &self,
+        dir: &Path,
+        accept: impl Fn(&str) -> bool,
+    ) -> io::Result<Vec<String>> {
+        use std::os::unix::fs::MetadataExt;
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let euid = rustix::process::geteuid().as_raw();
+        let mut imported = Vec::new();
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            let file_name = entry.file_name();
+            let Some(agent) = file_name.to_str().and_then(|n| n.strip_suffix(".key")) else {
+                continue;
+            };
+            if !valid_agent(agent) || !accept(agent) {
+                tracing::warn!(path = %path.display(), "not importing credential: unknown agent or agent needs no login");
+                continue;
+            }
+            let meta = std::fs::symlink_metadata(&path)?;
+            if !meta.is_file() || meta.uid() != euid || meta.mode() & 0o077 != 0 {
+                tracing::warn!(
+                    path = %path.display(),
+                    "not importing credential: must be a regular file owned by agentd's user with mode 0600"
+                );
+                continue;
+            }
+            if self.exists(agent) {
+                tracing::info!(
+                    agent,
+                    "a credential is already stored; discarding the imported one"
+                );
+                shred(&path)?;
+                continue;
+            }
+            let content = Zeroizing::new(std::fs::read(&path)?);
+            let value = std::str::from_utf8(&content).map(str::trim).unwrap_or("");
+            if value.is_empty() || value.chars().any(char::is_whitespace) {
+                tracing::warn!(path = %path.display(), "not importing credential: empty, not UTF-8 or contains whitespace");
+                continue;
+            }
+            self.store(agent, &Secret::new(value))?;
+            shred(&path)?;
+            tracing::info!(agent, "imported agent credential from the installer");
+            imported.push(agent.to_owned());
+        }
+        // Gone once empty; a refused file keeps it.
+        let _ = std::fs::remove_dir(dir);
+        Ok(imported)
+    }
+
     // ----------------------------------------------------- named secrets
 
     /// `[A-Z][A-Z0-9_]{0,63}`.
@@ -526,6 +588,78 @@ mod tests {
         assert!(store.remove("claude")?);
         assert!(!store.remove("claude")?);
         assert!(!store.exists("claude"));
+        Ok(())
+    }
+
+    fn write_mode(path: &Path, content: &str, mode: u32) -> std::io::Result<()> {
+        std::fs::write(path, content)?;
+        std::fs::set_permissions(path, Permissions::from_mode(mode))
+    }
+
+    #[test]
+    fn imports_installer_credentials_and_removes_the_files() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = SecretStore::new(&dir.path().join("secrets"));
+        let import = dir.path().join("import");
+        std::fs::create_dir(&import)?;
+        write_mode(&import.join("claude.key"), "sk-ant-imported\n", 0o600)?;
+        let only_claude = |a: &str| a == "claude";
+
+        assert_eq!(
+            store.import_credentials(&import, only_claude)?,
+            vec!["claude"]
+        );
+        assert_eq!(
+            exposed(store.load("claude")?).as_deref(),
+            Some("sk-ant-imported")
+        );
+        assert!(!import.join("claude.key").exists());
+        assert!(!import.exists(), "empty import directory is removed");
+        // Nothing left: a second start imports nothing.
+        assert!(store.import_credentials(&import, only_claude)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn refuses_unsafe_or_unknown_import_files() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = SecretStore::new(&dir.path().join("secrets"));
+        let import = dir.path().join("import");
+        std::fs::create_dir(&import)?;
+        // Readable by others: may have leaked; left for a human.
+        write_mode(&import.join("claude.key"), "sk-ant-x", 0o644)?;
+        // Unknown agent.
+        write_mode(&import.join("other.key"), "sk-x", 0o600)?;
+        // Symlink to a file we may not mean to read.
+        write_mode(&dir.path().join("target"), "sk-y", 0o600)?;
+        std::os::unix::fs::symlink(dir.path().join("target"), import.join("codex.key"))?;
+        // Whitespace inside.
+        write_mode(&import.join("gpt.key"), "two words", 0o600)?;
+
+        let accept = |a: &str| a != "other";
+        assert!(store.import_credentials(&import, accept)?.is_empty());
+        for agent in ["claude", "other", "codex", "gpt"] {
+            assert!(!store.exists(agent), "{agent}");
+        }
+        assert!(import.join("claude.key").exists());
+        assert!(import.join("other.key").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn a_stored_credential_wins_over_an_import() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let store = SecretStore::new(&dir.path().join("secrets"));
+        store.store("claude", &Secret::new("sk-ant-current"))?;
+        let import = dir.path().join("import");
+        std::fs::create_dir(&import)?;
+        write_mode(&import.join("claude.key"), "sk-ant-old", 0o400)?;
+        assert!(store.import_credentials(&import, |_| true)?.is_empty());
+        assert_eq!(
+            exposed(store.load("claude")?).as_deref(),
+            Some("sk-ant-current")
+        );
+        assert!(!import.join("claude.key").exists());
         Ok(())
     }
 
