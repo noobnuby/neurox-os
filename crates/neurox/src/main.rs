@@ -1,5 +1,8 @@
 //! `neurox`: command line client for agentd (docs/spec.md §12).
 
+mod atspi;
+mod browser;
+mod cdp;
 mod client;
 mod cmd_approve;
 mod cmd_deps;
@@ -7,10 +10,12 @@ mod cmd_mcp;
 mod cmd_project;
 mod cmd_project_ext;
 mod cmd_review;
+mod cmd_screen;
 mod cmd_secret;
 mod cmd_snap;
 mod cmd_sys;
 mod cmd_usage;
+mod display;
 mod format;
 mod mcp_serve;
 mod terminal;
@@ -88,6 +93,29 @@ enum Command {
     /// The built-in MCP server and the MCP call log.
     #[command(subcommand)]
     Mcp(McpCmd),
+    /// Look at a worktree's virtual display.
+    #[command(subcommand)]
+    Screen(ScreenCmd),
+}
+
+#[derive(Debug, Subcommand)]
+enum ScreenCmd {
+    /// Save a screenshot as PNG.
+    Capture {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+        /// Output file (default: <name>-<unix time>.png here).
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// VNC on 127.0.0.1 (reach it over `ssh -L`) until Ctrl-C.
+    View {
+        #[arg(value_parser = parse_name)]
+        name: WtName,
+        /// Allow keyboard and mouse input (default: view only).
+        #[arg(long)]
+        control: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -755,6 +783,12 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
             cmd_mcp::log(cli.json, &mut c, wt.clone(), *limit).await?
         }
         Command::Mcp(McpCmd::Serve) => {}
+        Command::Screen(ScreenCmd::Capture { name, output }) => {
+            cmd_screen::capture(cli.json, &mut c, name, output.as_deref()).await?
+        }
+        Command::Screen(ScreenCmd::View { name, control }) => {
+            cmd_screen::view(cli.json, c, name, *control).await?
+        }
     }
     Ok(exit::ExitCode::Success)
 }

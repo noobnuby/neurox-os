@@ -175,6 +175,32 @@ pub fn list(cgroup_dir: &Path, proc_root: &Path) -> Vec<ProcessInfo> {
     present(raw)
 }
 
+/// The host pid of the process in the cgroup at `cgroup_dir` whose pid in
+/// the sandbox's namespace (the second `NSpid` level, as in [`list`]) is
+/// `ns_pid`. As in [`list`], processes outside that namespace are ignored
+/// when there is one; without nested namespaces, host pids are matched.
+pub fn host_pid(cgroup_dir: &Path, proc_root: &Path, ns_pid: u32) -> Option<u32> {
+    let mut pids = Vec::new();
+    cgroup_pids(cgroup_dir, &mut pids);
+    pids.sort_unstable();
+    pids.dedup();
+    let nspids: Vec<(u32, Vec<u32>)> = pids
+        .into_iter()
+        .map(|pid| {
+            let status = std::fs::read_to_string(proc_root.join(pid.to_string()).join("status"));
+            (pid, status.map(|t| parse_status(&t).1).unwrap_or_default())
+        })
+        .collect();
+    let nested = nspids.iter().any(|(_, ns)| ns.len() >= 2);
+    nspids
+        .into_iter()
+        .find(|(pid, ns)| match ns.as_slice() {
+            [_, inner, ..] => *inner == ns_pid,
+            _ => !nested && *pid == ns_pid,
+        })
+        .map(|(pid, _)| pid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -257,6 +283,28 @@ mod tests {
         assert_eq!(procs[1].state, "R");
         assert_eq!(procs[1].rss_bytes, 1000 * 1024);
         assert!((procs[1].cpu_seconds - 3.0).abs() < 1e-9);
+        Ok(())
+    }
+
+    #[test]
+    fn host_pid_by_sandbox_pid() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let cg = dir.path().join("cg");
+        let proc_root = dir.path().join("proc");
+        std::fs::create_dir_all(cg.join("sub"))?;
+        std::fs::write(cg.join("cgroup.procs"), "100\n101\n")?;
+        std::fs::write(cg.join("sub/cgroup.procs"), "140\n")?;
+        write_proc(&proc_root, 100, None, 1, b"shim\0")?;
+        write_proc(&proc_root, 101, Some(1), 100, b"bwrap\0")?;
+        write_proc(&proc_root, 140, Some(17), 101, b"Xvfb\0:0\0")?;
+        assert_eq!(host_pid(&cg, &proc_root, 17), Some(140));
+        assert_eq!(host_pid(&cg, &proc_root, 1), Some(101));
+        // A host pid is not mistaken for a sandbox pid.
+        assert_eq!(host_pid(&cg, &proc_root, 140), None);
+        // Nor is a process outside the sandbox's namespace (the shim).
+        assert_eq!(host_pid(&cg, &proc_root, 100), None);
+        assert_eq!(host_pid(&cg, &proc_root, 18), None);
+        assert_eq!(host_pid(&dir.path().join("nope"), &proc_root, 17), None);
         Ok(())
     }
 

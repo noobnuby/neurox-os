@@ -303,6 +303,21 @@ impl Collector {
         Ok(events.into_iter().flatten().collect())
     }
 
+    /// Host pid of a process of a worktree's scope unit, given its pid in
+    /// the sandbox (ADR 0010).
+    pub fn host_pid(&self, unit: &str, ns_pid: u32) -> Option<u32> {
+        crate::procs::host_pid(
+            &self.sources.cgroup_root.join(unit),
+            &self.sources.proc_root,
+            ns_pid,
+        )
+    }
+
+    /// `/proc`, or its stand-in in tests.
+    pub fn proc_root(&self) -> &Path {
+        &self.sources.proc_root
+    }
+
     /// Processes in the cgroup of a worktree's scope unit.
     pub fn processes(&self, unit: &str) -> Vec<ProcessInfo> {
         crate::procs::list(
@@ -555,10 +570,10 @@ impl Collector {
             state.oom.retain_units(&names);
         }
         self.sample_cpu();
-        if round % 10 == 0 {
+        if round.is_multiple_of(10) {
             self.check_pressure(now);
         }
-        if round % 30 == 0 {
+        if round.is_multiple_of(30) {
             self.check_disks(now);
         }
     }

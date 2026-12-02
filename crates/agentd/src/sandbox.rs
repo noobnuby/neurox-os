@@ -163,6 +163,8 @@ pub fn base_env(name: &str, home: &Path, hook: &Path) -> Vec<(String, String)> {
         ("TERM".into(), "xterm-256color".into()),
         ("LANG".into(), "C.UTF-8".into()),
         ("NEUROX_WORKTREE".into(), name.into()),
+        // The worktree's virtual display (ADR 0010); started on first use.
+        ("DISPLAY".into(), ":0".into()),
         // NixOS bash sources /etc/bashrc before ~/.bashrc, and its
         // set-environment would replace PATH (dropping the profile). The
         // environment here is complete, so mark it as already set.

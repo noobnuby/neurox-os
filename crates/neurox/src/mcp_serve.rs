@@ -34,6 +34,9 @@ use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
 use crate::client::Client;
+use crate::display::DisplayConfig;
+
+mod gui;
 
 /// Environment variable overriding the agent socket path (tests).
 pub const SOCKET_ENV: &str = "NEUROX_AGENT_SOCKET";
@@ -55,7 +58,9 @@ const INSTRUCTIONS: &str = "Neurox OS tools for this worktree. Check system_stat
 a command fails unexpectedly (OOM kills, full disks and pressure show up there). Take a \
 snapshot_create before risky changes and use snapshot_rollback to undo them. Split work with \
 wt_create. Anything with an outside effect needs request_approval. Tools named \
-<server>__<tool> belong to the project's external MCP servers.";
+<server>__<tool> belong to the project's external MCP servers. For web UIs use browser_open, \
+browser_snapshot and browser_act (an accessibility tree with refs, no pixels); screen_capture \
+is the last resort.";
 
 /// The agent socket, one connection per request (like `agentd hook`).
 #[derive(Debug, Clone)]
@@ -306,6 +311,31 @@ themselves.",
             })
         },
     },
+    Builtin {
+        name: "browser_open",
+        description: gui::OPEN,
+        schema: gui::open_schema,
+    },
+    Builtin {
+        name: "browser_snapshot",
+        description: gui::SNAPSHOT,
+        schema: gui::snapshot_schema,
+    },
+    Builtin {
+        name: "browser_act",
+        description: gui::ACT,
+        schema: gui::act_schema,
+    },
+    Builtin {
+        name: "browser_tabs",
+        description: gui::TABS,
+        schema: no_args,
+    },
+    Builtin {
+        name: "screen_capture",
+        description: gui::SCREEN,
+        schema: no_args,
+    },
 ];
 
 /// Kinds an agent may ask for directly. `mcp_call` approvals are created by
@@ -325,6 +355,8 @@ fn builtin_tools() -> Vec<Tool> {
             input_schema: (b.schema)(),
             output_schema: None,
         })
+        // Desktop apps over AT-SPI (ADR 0010).
+        .chain(crate::atspi::tools())
         .collect()
 }
 
@@ -501,9 +533,19 @@ fn since_arg(value: Option<&Value>) -> Result<Option<i64>, CallToolResult> {
     }
 }
 
+/// What request handlers share.
+struct Ctx {
+    link: AgentLink,
+    gui: tokio::sync::Mutex<gui::Gui>,
+}
+
 /// Runs a built-in tool; `None` if `name` is not one.
-async fn call_builtin(link: &AgentLink, name: &str, a: &Value) -> Option<CallToolResult> {
+async fn call_builtin(ctx: &Ctx, name: &str, a: &Value) -> Option<CallToolResult> {
     use agent_api as api;
+    if gui::TOOLS.contains(&name) {
+        return Some(ctx.gui.lock().await.call(&ctx.link, name, a).await);
+    }
+    let link = &ctx.link;
     let result = async {
         Ok::<_, CallToolResult>(match name {
             "system_state" => outcome(link.call::<api::SystemState>(()).await),
@@ -547,6 +589,12 @@ fn result_text(result: &CallToolResult) -> String {
         .iter()
         .map(|c| match c {
             Content::Text { text, .. } => text.clone(),
+            // Not the pixels: a description.
+            Content::Other(v) if v["type"] == "image" => format!(
+                "[image {}, {} bytes base64]",
+                v["mimeType"].as_str().unwrap_or("?"),
+                v["data"].as_str().map(str::len).unwrap_or(0)
+            ),
             Content::Other(v) => v.to_string(),
         })
         .collect::<Vec<_>>()
@@ -574,7 +622,8 @@ async fn log_builtin(
     }
 }
 
-async fn call_tool(link: &AgentLink, params: Value) -> Result<Value, RpcError> {
+async fn call_tool(ctx: &Ctx, params: Value) -> Result<Value, RpcError> {
+    let link = &ctx.link;
     let p: CallToolParams = serde_json::from_value(params)
         .map_err(|e| RpcError::new(RpcError::INVALID_PARAMS, format!("invalid params: {e}")))?;
     let arguments = p.arguments.clone().unwrap_or_else(|| json!({}));
@@ -582,7 +631,11 @@ async fn call_tool(link: &AgentLink, params: Value) -> Result<Value, RpcError> {
         return encode(CallToolResult::error("arguments must be a JSON object"));
     }
     let started = Instant::now();
-    if let Some(result) = call_builtin(link, &p.name, &arguments).await {
+    let builtin = match crate::atspi::call(&p.name, &arguments).await {
+        Some(result) => Some(result),
+        None => call_builtin(ctx, &p.name, &arguments).await,
+    };
+    if let Some(result) = builtin {
         log_builtin(link, &p.name, p.arguments, &result, started.elapsed()).await;
         return encode(result);
     }
@@ -604,12 +657,12 @@ async fn call_tool(link: &AgentLink, params: Value) -> Result<Value, RpcError> {
     encode(result)
 }
 
-async fn handle(link: &AgentLink, method: &str, params: Value) -> Result<Value, RpcError> {
+async fn handle(ctx: &Ctx, method: &str, params: Value) -> Result<Value, RpcError> {
     match method {
         "initialize" => initialize(&params),
         "ping" => Ok(json!({})),
-        "tools/list" => list_tools(link).await,
-        "tools/call" => call_tool(link, params).await,
+        "tools/list" => list_tools(&ctx.link).await,
+        "tools/call" => call_tool(ctx, params).await,
         other => Err(RpcError::new(
             RpcError::METHOD_NOT_FOUND,
             format!("method not found: {other}"),
@@ -646,13 +699,22 @@ where
     }
 }
 
-/// Serves MCP on `input`/`output` until `input` closes.
-pub async fn serve<R, W>(input: R, output: W, link: AgentLink) -> anyhow::Result<()>
+/// Serves MCP on `input`/`output` until `input` closes; GUI tools use the
+/// display described by `display`.
+pub async fn serve<R, W>(
+    input: R,
+    output: W,
+    link: AgentLink,
+    display: DisplayConfig,
+) -> anyhow::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let link = Arc::new(link);
+    let ctx = Arc::new(Ctx {
+        link,
+        gui: tokio::sync::Mutex::new(gui::Gui::new(display)),
+    });
     let (tx, rx) = mpsc::unbounded_channel();
     let writer = tokio::spawn(write_loop(output, rx));
     let mut reader = BufReader::new(input);
@@ -675,9 +737,9 @@ where
         match classify(&buf) {
             Incoming::Request { id, method, params } => {
                 let tx = tx.clone();
-                let link = Arc::clone(&link);
+                let ctx = Arc::clone(&ctx);
                 tokio::spawn(async move {
-                    let result = handle(&link, &method, params).await;
+                    let result = handle(&ctx, &method, params).await;
                     let _ = tx.send(reply(id, result));
                 });
             }
@@ -699,6 +761,7 @@ pub async fn run() -> anyhow::Result<()> {
         tokio::io::stdin(),
         tokio::io::stdout(),
         AgentLink::from_env(),
+        DisplayConfig::from_env(),
     )
     .await
 }
@@ -797,8 +860,14 @@ mod tests {
             let (input, server_in) = tokio::io::duplex(1 << 20);
             let (server_out, output) = tokio::io::duplex(1 << 20);
             let link = AgentLink::new(fake.socket.clone());
+            // No programs: GUI tools fail cleanly.
+            let display = DisplayConfig {
+                home: fake._dir.path().join("home"),
+                x11_dir: fake._dir.path().join("x11"),
+                path: Vec::new(),
+            };
             tokio::spawn(async move {
-                if let Err(e) = serve(server_in, server_out, link).await {
+                if let Err(e) = serve(server_in, server_out, link, display).await {
                     eprintln!("serve: {e:#}");
                 }
             });
@@ -999,7 +1068,7 @@ mod tests {
         let mut s = Session::start(&fake);
         let r = s.request(1, "tools/list", json!({})).await?;
         let tools = r["result"]["tools"].as_array().ok_or("no tools")?;
-        assert_eq!(tools.len(), BUILTINS.len());
+        assert_eq!(tools.len(), BUILTINS.len() + crate::atspi::tools().len());
         Ok(())
     }
 
@@ -1101,5 +1170,69 @@ mod tests {
         assert!(!valid_tool_name("a.b__c"));
         assert!(!valid_tool_name(&"a".repeat(65)));
         assert!(!valid_tool_name(""));
+    }
+
+    #[tokio::test]
+    async fn gui_tools_are_listed_with_schemas() -> TestResult {
+        let fake = FakeAgentd::start(agentd)?;
+        let mut s = Session::start(&fake);
+        let r = s.request(1, "tools/list", json!({})).await?;
+        let tools = r["result"]["tools"].as_array().ok_or("no tools")?;
+        let get = |name: &str| tools.iter().find(|t| t["name"] == name).cloned();
+        for name in gui::TOOLS {
+            assert!(get(name).is_some(), "{name} not listed");
+        }
+        let act = get("browser_act").ok_or("no browser_act")?;
+        assert_eq!(
+            act["inputSchema"]["properties"]["action"]["enum"],
+            json!(["click", "type", "press", "select", "focus"])
+        );
+        assert_eq!(act["inputSchema"]["required"], json!(["action"]));
+        let open = get("browser_open").ok_or("no browser_open")?;
+        assert_eq!(open["inputSchema"]["required"], json!(["url"]));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn gui_tools_name_the_missing_dependency() -> TestResult {
+        let fake = FakeAgentd::start(agentd)?;
+        let mut s = Session::start(&fake);
+        for (id, tool, args) in [
+            (1, "browser_open", json!({"url": "http://localhost:3000"})),
+            (2, "screen_capture", json!({})),
+            (3, "browser_snapshot", json!({})),
+        ] {
+            let r = s.call(id, tool, args).await?;
+            assert_eq!(r["isError"], true, "{r}");
+            let text = r["content"][0]["text"].as_str().unwrap_or_default();
+            assert!(text.contains("xvfb = \"*\""), "{tool}: {text}");
+        }
+        // Bad arguments are reported before anything starts.
+        let r = s.call(4, "browser_act", json!({"action": "smash"})).await?;
+        assert_eq!(r["isError"], true);
+        assert!(r["content"][0]["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("invalid arguments")));
+        let r = s.call(5, "browser_open", json!({})).await?;
+        assert_eq!(r["isError"], true);
+        // Every call is logged; no display was reported.
+        let log = fake.wait_for("agent.mcp_log").await.ok_or("not logged")?;
+        assert_eq!(log["is_error"], true);
+        assert!(!fake.methods().contains(&"agent.display_started".to_owned()));
+        Ok(())
+    }
+
+    #[test]
+    fn images_are_described_in_the_log() {
+        let r = gui::image_result(2, 1, b"\x89PNG....");
+        let v = serde_json::to_value(&r).unwrap_or_default();
+        assert_eq!(v["content"][0]["type"], "image");
+        assert_eq!(v["content"][0]["mimeType"], "image/png");
+        assert_eq!(v["structuredContent"], json!({"width": 2, "height": 1}));
+        let text = result_text(&r);
+        assert!(
+            text.starts_with("[image image/png, 12 bytes base64]"),
+            "{text}"
+        );
     }
 }
