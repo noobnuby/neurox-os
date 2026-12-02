@@ -781,6 +781,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "neurox-provision"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "neurox-core",
+ "nix",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "neurox-screen"
 version = "0.1.0"
 dependencies = [

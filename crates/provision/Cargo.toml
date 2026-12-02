@@ -1,0 +1,40 @@
+[package]
+name = "neurox-provision"
+description = "Neurox OS installation: first boot (neurox-firstboot), the text installer (neurox-install) and the image builder (neurox-image)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "neurox-firstboot"
+path = "src/bin/neurox-firstboot.rs"
+
+[[bin]]
+name = "neurox-install"
+path = "src/bin/neurox-install.rs"
+
+[[bin]]
+name = "neurox-image"
+path = "src/bin/neurox-image.rs"
+
+[dependencies]
+neurox-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+nix.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "time", "macros"] }
+
+[lints]
+workspace = true

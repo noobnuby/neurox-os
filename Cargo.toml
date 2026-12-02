@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/neurox-core", "crates/adapters", "crates/agentd", "crates/neurox", "crates/screen"]
+members = ["crates/neurox-core", "crates/adapters", "crates/agentd", "crates/neurox", "crates/screen", "crates/provision"]
 
 [workspace.package]
 version = "0.1.0"
