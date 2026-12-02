@@ -40,6 +40,8 @@ pkgs.testers.runNixOSTest {
         server.succeed("test \"$(findmnt -n -o FSTYPE /)\" = btrfs")
 
     with subtest("kernel modules are locked after boot (ADR 0005, part A)"):
+        # The lock runs once the default target is reached.
+        server.wait_for_unit("disable-kernel-module-loading.service")
         server.succeed("test \"$(cat /proc/sys/kernel/modules_disabled)\" = 1")
         # Not loaded at boot in this VM; loading it now must be refused.
         server.fail("modprobe dummy")
