@@ -138,6 +138,9 @@ pkgs.testers.runNixOSTest {
         server.wait_until_succeeds("grep -q port /tmp/view.json", timeout=120)
         port = json.loads(server.succeed("cat /tmp/view.json"))["port"]
         server.wait_until_succeeds(f"timeout 5 nc 127.0.0.1 {port} </dev/null | head -c 12 | grep -q '^RFB '", timeout=60)
-        server.succeed("pkill -f 'neurox screen view' || true")
+        # Anchored, so the pattern does not match this shell command itself.
+        server.succeed("pkill -f '^neurox screen view'")
+        # The relay closes with the CLI.
+        server.wait_until_fails(f"timeout 5 nc -z 127.0.0.1 {port}", timeout=60)
   '';
 }
