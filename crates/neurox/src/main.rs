@@ -155,6 +155,26 @@ enum SysCmd {
         #[arg(long)]
         until: Option<String>,
     },
+    /// Free disk space: old snapshots, removed worktrees, unused
+    /// dependency profiles, unreferenced Nix store paths.
+    Gc {
+        /// Only list what would be removed.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Copy settings, the database and project files (optionally
+    /// snapshots and the encrypted secrets) into a directory.
+    Backup {
+        /// Directory to write `neurox-backup-<time>/` into.
+        #[arg(long)]
+        to: PathBuf,
+        /// Also export snapshots (`btrfs send` streams).
+        #[arg(long)]
+        snapshots: bool,
+        /// Also copy the encrypted secret store (never its master key).
+        #[arg(long)]
+        include_secrets: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -619,6 +639,12 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
             SysCmd::Usage { since, until } => {
                 cmd_usage::usage(cli.json, &mut c, since.as_deref(), until.as_deref()).await?
             }
+            SysCmd::Gc { dry_run } => cmd_sys::gc(cli.json, &mut c, *dry_run).await?,
+            SysCmd::Backup {
+                to,
+                snapshots,
+                include_secrets,
+            } => cmd_sys::backup(cli.json, &mut c, to, *snapshots, *include_secrets).await?,
         },
         Command::Snap(cmd) => match cmd {
             SnapCmd::List { name } => cmd_snap::list(cli.json, &mut c, name).await?,

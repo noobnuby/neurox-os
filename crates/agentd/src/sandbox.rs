@@ -39,6 +39,8 @@ pub struct SandboxPlan {
     pub agent_dir: PathBuf,
     /// The project's dependency profile, if it has `[deps]` (ADR 0008).
     pub profile: Option<PathBuf>,
+    /// GPU assigned by the queue (ADR 0012): its device nodes are bound in.
+    pub gpu: Option<u32>,
     /// The agentd executable (in the Nix store, visible inside).
     pub exe: PathBuf,
     /// The agent's argv.
@@ -65,6 +67,12 @@ impl SandboxPlan {
         let mut paths: Vec<PathBuf> = RO_SYSTEM.iter().map(PathBuf::from).collect();
         paths.push(PathBuf::from("/proc"));
         paths.push(PathBuf::from(SANDBOX_PROFILE_DIR));
+        if self.gpu.is_some() {
+            // The user-space driver (libcuda). Device nodes are under /dev,
+            // which is already writable: bwrap's /dev holds only what is
+            // bound into it.
+            paths.push(PathBuf::from(crate::gpu::DRIVER_DIR));
+        }
         paths
     }
 
@@ -95,6 +103,15 @@ impl SandboxPlan {
             a.extend(["--ro-bind-try".to_owned(), (*p).to_owned(), (*p).to_owned()]);
         }
         a.extend(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"].map(str::to_owned));
+        if let Some(gpu) = self.gpu {
+            // Only the assigned GPU's node plus the shared control nodes,
+            // each only if the host has it (ADR 0012).
+            for node in crate::gpu::device_nodes(gpu) {
+                a.extend(["--dev-bind-try".to_owned(), node.clone(), node]);
+            }
+            let driver = crate::gpu::DRIVER_DIR.to_owned();
+            a.extend(["--ro-bind-try".to_owned(), driver.clone(), driver]);
+        }
         let wt = s(&self.worktree_dir);
         a.extend(["--bind".to_owned(), wt.clone(), wt]);
         let git = s(&self.gitdir);
@@ -198,6 +215,7 @@ mod tests {
             proxy_dir: "/run/neurox-proxy/a".into(),
             agent_dir: "/run/neurox-agent/a".into(),
             profile: Some("/var/lib/neurox/profiles/abc".into()),
+            gpu: None,
             exe: "/nix/store/x/bin/agentd".into(),
             command: vec!["bash".into(), "-i".into()],
         }
@@ -277,6 +295,32 @@ mod tests {
         assert_eq!(&argv[argv.len() - 3..], ["--", "bash", "-i"]);
         assert!(position(&argv, &["--rw", "/var/lib/neurox/worktrees/a"]).is_some());
         assert!(position(&argv, &["--ro", "/nix"]).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn only_the_assigned_gpu_is_bound() -> Result<(), String> {
+        let argv = plan().argv();
+        assert!(!argv.iter().any(|a| a.starts_with("/dev/nvidia")));
+        let mut p = plan();
+        p.gpu = Some(1);
+        let argv = p.argv();
+        let dev = position(&argv, &["--dev", "/dev"]).ok_or("no /dev")?;
+        let gpu = position(&argv, &["--dev-bind-try", "/dev/nvidia1", "/dev/nvidia1"])
+            .ok_or("no GPU bind")?;
+        assert!(gpu > dev, "device binds must come after the fresh /dev");
+        assert!(position(
+            &argv,
+            &["--dev-bind-try", "/dev/nvidiactl", "/dev/nvidiactl"]
+        )
+        .is_some());
+        assert!(!argv.iter().any(|a| a == "/dev/nvidia0"));
+        let dev_binds = argv.iter().filter(|a| *a == "--dev-bind-try").count();
+        assert_eq!(dev_binds, 4, "the GPU node and three shared nodes");
+        assert!(p.ro_paths().contains(&PathBuf::from("/run/opengl-driver")));
+        assert!(!plan()
+            .ro_paths()
+            .contains(&PathBuf::from("/run/opengl-driver")));
         Ok(())
     }
 

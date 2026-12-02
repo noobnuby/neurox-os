@@ -38,6 +38,19 @@ pub struct Config {
     /// The system skills layer (ADR 0009). Default: `share/neurox/skills/system`
     /// of the package that holds the agentd executable.
     pub skills_dir: Option<PathBuf>,
+    /// GPU queue (ADR 0012).
+    pub gpu: GpuConfig,
+    /// The file this configuration was read from (`sys backup` copies it).
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GpuConfig {
+    /// For tests: pretend this many GPUs (`fake0`, `fake1`, …) exist instead
+    /// of asking `nvidia-smi`. No device nodes are created.
+    pub fake_devices: u32,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -79,6 +92,8 @@ impl Default for Config {
             nixpkgs: PathBuf::from("/run/current-system/nixpkgs"),
             gcroots_dir: PathBuf::from("/nix/var/nix/gcroots/neurox"),
             skills_dir: None,
+            gpu: GpuConfig::default(),
+            source: None,
         }
     }
 }
@@ -216,10 +231,15 @@ impl Config {
     /// Loads the file; a missing file means all defaults.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text).map_err(|source| ConfigError::Parse {
-                path: path.to_path_buf(),
-                source,
-            }),
+            Ok(text) => Self::parse(&text)
+                .map(|mut config| {
+                    config.source = Some(path.to_path_buf());
+                    config
+                })
+                .map_err(|source| ConfigError::Parse {
+                    path: path.to_path_buf(),
+                    source,
+                }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(source) => Err(ConfigError::Read {
                 path: path.to_path_buf(),

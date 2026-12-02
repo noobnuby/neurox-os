@@ -55,12 +55,16 @@ impl Daemon {
         }
         self.collector.spawn(lister);
         self.spawn_budget_watch();
+        self.spawn_auto_gc();
+        self.spawn_gpu_queue();
     }
 
     // ------------------------------------------------------------- system
 
     pub fn sys_status(&self) -> Result<SystemStatus, RpcError> {
-        self.collector.status()
+        let mut status = self.collector.status()?;
+        self.gpus.annotate(&mut status);
+        Ok(status)
     }
 
     pub fn sys_events(&self, params: &SysEventsParams) -> Result<Vec<SysEvent>, RpcError> {
@@ -214,6 +218,7 @@ impl Daemon {
             .info;
         self.stop_tasks(name);
         let _ = self.systemctl(&["stop", &name.unit()]).await;
+        self.gpus.release(name);
         Ok(info)
     }
 

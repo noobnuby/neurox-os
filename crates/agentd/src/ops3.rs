@@ -20,6 +20,9 @@ use crate::util::{self, io_failed};
 
 /// How long an agent's request waits for a human.
 pub(crate) const AGENT_WAIT: Duration = Duration::from_secs(30 * 60);
+/// How long an automatic push (`wt.auto_push`) waits for a human: nobody
+/// is watching a finished worktree, so a day.
+const AUTO_PUSH_WAIT: Duration = Duration::from_secs(24 * 3600);
 /// Secret used for pushes and pull requests.
 pub const GITHUB_TOKEN: &str = "GITHUB_TOKEN";
 
@@ -459,6 +462,46 @@ impl Daemon {
         name: &WtName,
         reason: String,
     ) -> Result<ApprovalAnswer, RpcError> {
+        self.push_with_approval(name, reason, "agent", AGENT_WAIT)
+            .await
+    }
+
+    /// `wt.auto_push` (ADR 0012): after a worktree finished, push its branch
+    /// through the same approval gate as an agent's push. Runs in the
+    /// background; the outcome is recorded as a worktree event.
+    pub(crate) fn auto_push(self: &Arc<Self>, name: &WtName) {
+        let enabled = self
+            .db()
+            .and_then(|db| db.setting("wt.auto_push").map_err(RpcError::from))
+            .is_ok_and(|s| s.value == "true");
+        if !enabled {
+            return;
+        }
+        let daemon = Arc::clone(self);
+        let name = name.clone();
+        tokio::spawn(async move {
+            let reason = "the worktree finished and wt.auto_push is on".to_owned();
+            let result = daemon
+                .push_with_approval(&name, reason, "agentd", AUTO_PUSH_WAIT)
+                .await;
+            let message = match &result {
+                Ok(_) => "automatic push done".to_owned(),
+                Err(e) => format!("automatic push not done: {}", e.message),
+            };
+            tracing::info!(%name, "{message}");
+            if let Ok(mut db) = daemon.db() {
+                let _ = db.add_event(&name, util::now(), "push", &message);
+            }
+        });
+    }
+
+    async fn push_with_approval(
+        self: &Arc<Self>,
+        name: &WtName,
+        reason: String,
+        requested_by: &str,
+        wait: Duration,
+    ) -> Result<ApprovalAnswer, RpcError> {
         let rec = self.db()?.get(name)?;
         let a = self
             .gate(
@@ -469,9 +512,9 @@ impl Daemon {
                     reason,
                     permissions: vec![GITHUB_TOKEN.to_owned()],
                     details: self.diff_summary(&rec).await,
-                    requested_by: "agent".to_owned(),
+                    requested_by: requested_by.to_owned(),
                 },
-                AGENT_WAIT,
+                wait,
             )
             .await?;
         let token = self

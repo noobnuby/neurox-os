@@ -154,6 +154,25 @@ pub const SETTINGS: &[Setting] = &[
             _ => Err("expected true or false".to_owned()),
         },
     },
+    Setting {
+        key: "wt.auto_push",
+        default: "false",
+        description: "Push a worktree's branch when it finishes (through the approval policy)",
+        validate: |v| match v {
+            "true" | "false" => Ok(()),
+            _ => Err("expected true or false".to_owned()),
+        },
+    },
+    Setting {
+        key: "snap.retention_days",
+        default: "14",
+        description:
+            "`sys gc` removes snapshots older than this (0: all but the newest per worktree)",
+        validate: |v| match v.parse::<u32>() {
+            Ok(0..=3650) => Ok(()),
+            _ => Err("expected a number of days from 0 to 3650".to_owned()),
+        },
+    },
 ];
 
 pub struct Db {
@@ -185,6 +204,7 @@ impl Db {
             crate::netrules::SCHEMA,
             crate::mcplog::SCHEMA,
             crate::gateway::approved::SCHEMA,
+            crate::gpu::SCHEMA,
         ] {
             if !schema.is_empty() {
                 conn.execute_batch(schema)?;

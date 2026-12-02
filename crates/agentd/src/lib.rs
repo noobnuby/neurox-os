@@ -2,6 +2,7 @@
 
 pub mod agent_server;
 pub mod approval;
+pub mod backup;
 pub mod changes;
 pub mod collector;
 pub mod config;
@@ -10,7 +11,9 @@ pub mod daemon;
 pub mod db;
 pub mod deps;
 pub mod gateway;
+pub mod gc;
 pub mod github;
+pub mod gpu;
 pub mod hook;
 pub mod listener;
 pub mod mcplog;
