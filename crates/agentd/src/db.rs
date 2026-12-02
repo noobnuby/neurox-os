@@ -128,6 +128,24 @@ pub const SETTINGS: &[Setting] = &[
         },
     },
     Setting {
+        key: "wt.max_depth",
+        default: "3",
+        description: "Levels of child worktrees an agent may create below a top-level worktree",
+        validate: |v| match v.parse::<u32>() {
+            Ok(0..=10) => Ok(()),
+            _ => Err("expected a number from 0 to 10".to_owned()),
+        },
+    },
+    Setting {
+        key: "wt.max_children",
+        default: "10",
+        description: "Child worktrees an agent may have at once (direct children only)",
+        validate: |v| match v.parse::<u32>() {
+            Ok(0..=100) => Ok(()),
+            _ => Err("expected a number from 0 to 100".to_owned()),
+        },
+    },
+    Setting {
         key: "wt.auto_resume",
         default: "false",
         description: "Resume worktrees that were running before a reboot",

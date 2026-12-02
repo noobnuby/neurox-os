@@ -53,6 +53,42 @@ pub(crate) fn child_name(parent: &WtName, name: &str) -> Result<WtName, RpcError
     })
 }
 
+/// Whether `parent` may get the child `child`: at most `max_depth` levels
+/// below a top-level worktree and `max_children` direct children at once
+/// (`existing` is every worktree there is).
+pub(crate) fn check_child_limits(
+    parent: &WtName,
+    child: &WtName,
+    existing: &[WtName],
+    max_depth: u32,
+    max_children: u32,
+) -> Result<(), RpcError> {
+    let depth = child.as_str().matches('/').count();
+    if depth > max_depth as usize {
+        return Err(api_err(
+            error_code::INVALID_STATE,
+            format!(
+                "{child} would be {depth} levels below a top-level worktree; \
+                 the limit is {max_depth} (setting wt.max_depth)"
+            ),
+        ));
+    }
+    let children = existing
+        .iter()
+        .filter(|w| w.parent().as_ref() == Some(parent))
+        .count();
+    if children >= max_children as usize {
+        return Err(api_err(
+            error_code::INVALID_STATE,
+            format!(
+                "{parent} already has {children} child worktrees; the limit is \
+                 {max_children} (setting wt.max_children). Remove finished ones first"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// The budget of a new child (docs/spec.md §7: within the parent's). With a
 /// parent budget, the child gets at most what is left of it (the parent's
 /// cost includes its children's), by default all of it, rounded down to
@@ -193,7 +229,21 @@ impl Daemon {
         p: ChildCreateParams,
     ) -> Result<WtInfo, RpcError> {
         let child = child_name(name, &p.name)?;
-        let parent = self.db()?.get(name)?;
+        // The database handle is not Send: use it in a block, before any await.
+        let parent = {
+            let db = self.db()?;
+            let limit = |key: &str, default: u32| {
+                db.setting(key)
+                    .ok()
+                    .and_then(|e| e.value.parse().ok())
+                    .unwrap_or(default)
+            };
+            let max_depth = limit("wt.max_depth", 3);
+            let max_children = limit("wt.max_children", 10);
+            let existing: Vec<WtName> = db.list()?.into_iter().map(|r| r.info.name).collect();
+            check_child_limits(name, &child, &existing, max_depth, max_children)?;
+            db.get(name)?
+        };
         let rows = self.usage_rows(None, None)?;
         let cost = usage::cost_with_children(name, &rows);
         let budget = child_budget(parent.info.budget.as_deref(), cost, p.budget.as_deref())?;
@@ -308,6 +358,23 @@ mod tests {
             mcp_server_command(Path::new("/nix/store/x-neurox/bin/agentd")),
             PathBuf::from("/nix/store/x-neurox/bin/neurox")
         );
+    }
+
+    #[test]
+    fn child_limits() -> TestResult {
+        let n = |s: &str| WtName::parse(s);
+        let existing = vec![n("a")?, n("a/x")?, n("a/y")?, n("a/x/z")?, n("b")?];
+        // Depth: a/b/c/d is 3 levels below `a`.
+        assert!(check_child_limits(&n("a/b/c")?, &n("a/b/c/d")?, &existing, 3, 10).is_ok());
+        let deep = check_child_limits(&n("a/b/c/d")?, &n("a/b/c/d/e")?, &existing, 3, 10);
+        assert_eq!(deep.err().map(|e| e.code), Some(error_code::INVALID_STATE));
+        // Only direct children count: `a` has x and y, not x/z.
+        assert!(check_child_limits(&n("a")?, &n("a/w")?, &existing, 3, 3).is_ok());
+        let full = check_child_limits(&n("a")?, &n("a/w")?, &existing, 3, 2);
+        assert_eq!(full.err().map(|e| e.code), Some(error_code::INVALID_STATE));
+        // A limit of 0 means agents cannot create children at all.
+        assert!(check_child_limits(&n("b")?, &n("b/c")?, &existing, 0, 10).is_err());
+        Ok(())
     }
 
     #[test]
