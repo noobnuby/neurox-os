@@ -105,7 +105,8 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            tracing::error!("first boot failed: {e:#}");
+            // Always on stderr (the journal), whatever RUST_LOG filters out.
+            eprintln!("neurox-firstboot: first boot failed: {e:#}");
             ExitCode::FAILURE
         }
     }
