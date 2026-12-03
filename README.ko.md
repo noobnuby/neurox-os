@@ -6,9 +6,10 @@ AI 코딩 에이전트를 위한 서버 OS입니다. 사람은 SSH로 접속해 
 에이전트는 격리된 **worktree** 안에서 스크린샷 대신 구조화된 인터페이스(API,
 CLI, 접근성 트리)로 컴퓨터를 씁니다.
 
-> **상태: v0.1 개발 중.** 마일스톤 M0~M6이 구현되어 각 NixOS VM 수용 테스트를
-> 통과합니다. M7(설치, A/B 업데이트, 운영)은 아직이라 설치 이미지는 없습니다.
-> VM이나 NixOS 모듈로 써 보세요. 호환성이 깨지는 변경이 있을 수 있습니다.
+> **상태: v0.1 개발 중.** 마일스톤 M0~M7이 구현되어 각 NixOS VM 수용 테스트를
+> 통과합니다. 설치 ISO(`nix build .#iso`)와 클라우드 이미지(`nix build .#qcow2`)는
+> flake에 정의되어 있지만 아직 빌드해서 시험해 보지 않았습니다. 호환성이 깨지는
+> 변경이 있을 수 있습니다.
 
 ## 왜 만드나
 
@@ -166,7 +167,7 @@ nix build -L .#checks.x86_64-linux.vm-m6 --no-link     # VM 테스트 하나
 - [x] M4 프로젝트 의존성(`project.toml`, Nix 백엔드)
 - [x] M5 MCP와 스킬, Codex 어댑터
 - [x] M6 구조화 UI(디스플레이, 브라우저, AT-SPI, 화면)
-- [ ] M7 설치, cloud-init, `neurox-image`, A/B 업데이트, `sys gc/backup/update/rollback`, GPU 대기열
+- [x] M7 설치, cloud-init, `neurox-image`, A/B 업데이트, `sys gc/backup/update/rollback`, GPU 대기열
 
 ## 라이선스
 
