@@ -5,7 +5,7 @@ let
   cfg = config.neurox;
 in
 {
-  imports = [ ./update.nix ./branding.nix ];
+  imports = [ ./update.nix ./branding.nix ./console.nix ];
 
   options.neurox = {
     user = lib.mkOption {
@@ -163,5 +163,13 @@ in
     };
 
     nix.settings.experimental-features = [ "nix-command" "flakes" ];
+
+    # In a VM (Proxmox, libvirt) the hypervisor sees the address and can shut
+    # the machine down cleanly. The unit is started by udev only where the
+    # agent's virtio port exists, so it costs nothing elsewhere.
+    services.qemuGuest.enable = true;
+    # The ACPI power button (and a hypervisor's "Shutdown" without the
+    # agent) powers off; the systemd default, kept explicit.
+    services.logind.settings.Login.HandlePowerKey = "poweroff";
   };
 }

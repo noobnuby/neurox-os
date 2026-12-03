@@ -18,6 +18,13 @@ pkgs.testers.runNixOSTest {
     neurox.sshKeys = [ keys.snakeOilPublicKey ];
     neurox.agents.claude.enable = false;
     neurox.agents.codex.enable = false;
+    # The QEMU guest agent port that Proxmox adds, on a socket the test
+    # script talks to (as Proxmox does).
+    virtualisation.qemu.options = [
+      "-device virtio-serial-pci,id=qga-serial"
+      "-chardev socket,id=qga0,path=/tmp/neurox-m0-qga.sock,server=on,wait=off"
+      "-device virtserialport,bus=qga-serial.0,chardev=qga0,name=org.qemu.guest_agent.0"
+    ];
   };
 
   nodes.client = { pkgs, ... }: {
@@ -96,5 +103,57 @@ pkgs.testers.runNixOSTest {
             timeout=60,
         ))
         assert out["agentd"]["version"] == VERSION, out
+
+    with subtest("the console shows the address, the ssh command and the host keys (ADR 0013)"):
+        server.wait_for_unit("neurox-console-issue.service")
+        issue = server.succeed("cat /etc/issue /run/issue.d/50-neurox-ssh.issue")
+        assert "Address:   \\4  \\6" in issue, issue
+        assert "ssh neurox@\\4" in issue, issue
+        for key in ["ed25519", "rsa"]:
+            fp = server.succeed(f"ssh-keygen -lf /etc/ssh/ssh_host_{key}_key.pub").split()[1]
+            assert fp in issue, (fp, issue)
+        # agetty fills in the address (whichever it picks) on tty1.
+        server.wait_until_tty_matches("1", r"ssh neurox@\d+\.\d+\.\d+\.\d+")
+        server.wait_until_tty_matches("1", fp.replace("+", r"\+"))
+
+    with subtest("the ACPI power button powers off"):
+        server.succeed("systemd-analyze cat-config systemd/logind.conf | grep -x HandlePowerKey=poweroff")
+
+    with subtest("the QEMU guest agent reports the address and shuts down (Proxmox)"):
+        import socket
+        import time
+
+        server.wait_for_unit("qemu-guest-agent.service")
+
+        def qga(command):
+            # Like Proxmox: one JSON request per line on the virtio port.
+            deadline = time.time() + 60
+            while True:
+                try:
+                    with socket.socket(socket.AF_UNIX) as s:
+                        s.settimeout(10)
+                        s.connect("/tmp/neurox-m0-qga.sock")
+                        s.sendall((json.dumps({"execute": command}) + "\n").encode())
+                        buf = b""
+                        while not buf.endswith(b"\n"):
+                            chunk = s.recv(65536)
+                            if not chunk:
+                                raise OSError("closed")
+                            buf += chunk
+                        return json.loads(buf)
+                except (OSError, ValueError):
+                    if time.time() > deadline:
+                        raise
+                    time.sleep(1)
+
+        assert qga("guest-ping") == {"return": {}}
+        ifaces = qga("guest-network-get-interfaces")["return"]
+        addrs = [a["ip-address"] for i in ifaces for a in i.get("ip-addresses", [])]
+        assert any(a.startswith("192.168.1.") for a in addrs), ifaces
+        # Shutdown from the hypervisor (qemu-ga runs shutdown itself; no reply).
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect("/tmp/neurox-m0-qga.sock")
+            s.sendall(b'{"execute": "guest-shutdown"}\n')
+        server.wait_for_shutdown()
   '';
 }
