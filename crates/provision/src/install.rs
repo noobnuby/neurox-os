@@ -649,30 +649,26 @@ fn set_boot_next(disk: &str) -> Result<String, String> {
 /// The installation medium if it is an optical drive (USB sticks are not
 /// ejected; they are left to the boot order).
 fn installation_medium() -> Option<String> {
-    let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
-    let dev = remote::mount_source(&mounts, "/iso")?;
-    let real = std::fs::canonicalize(&dev).ok()?;
+    let from_mounts = std::fs::read_to_string("/proc/mounts")
+        .ok()
+        .and_then(|m| remote::mount_source(&m, "/iso"))
+        .and_then(|dev| std::fs::canonicalize(dev).ok());
+    let real = from_mounts.or_else(|| {
+        std::fs::canonicalize(Path::new("/dev/disk/by-label").join(remote::ISO_LABEL)).ok()
+    })?;
     let name = real.file_name()?.to_str()?;
     name.starts_with("sr")
         .then(|| real.to_string_lossy().into_owned())
 }
 
-fn find_in_path(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(program))
-        .find(|p| p.is_file())
-        .and_then(|p| std::fs::canonicalize(p).ok())
-}
-
-/// Installs the system-shutdown hook that ejects the medium.
+/// Asks the ISO's system-shutdown hook (`neurox-eject`,
+/// `nixos/modules/installer-iso.nix`) to eject the medium at the reboot.
 fn arm_eject() -> Result<(), String> {
     let Some(device) = installation_medium() else {
         return Ok(());
     };
-    let eject = find_in_path("eject").ok_or("eject is not installed")?;
-    let script = remote::eject_hook_script(&eject.to_string_lossy(), &device);
-    let path = Path::new(remote::SHUTDOWN_HOOK_DIR).join(remote::EJECT_HOOK);
-    crate::write_if_changed(&path, script.as_bytes(), 0o755)
+    let path = Path::new(remote::EJECT_FLAG);
+    crate::write_if_changed(path, format!("{device}\n").as_bytes(), 0o644)
         .map_err(|e| format!("writing {}: {e}", path.display()))?;
     Ok(())
 }

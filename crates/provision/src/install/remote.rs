@@ -1,7 +1,7 @@
 //! Pieces of the remote install session and of the final reboot (ADR 0013
 //! step C) that can be tested without a machine: the one-time password,
-//! the live system's addresses, the firmware boot entries and the eject
-//! hook.
+//! the live system's addresses, the firmware boot entries and the medium to
+//! eject.
 
 use serde::Deserialize;
 
@@ -106,28 +106,15 @@ pub fn mount_source(proc_mounts: &str, mountpoint: &str) -> Option<String> {
     })
 }
 
-/// Where systemd runs programs just before the final `reboot()`, after file
-/// systems are unmounted (systemd-shutdown(8)).
-pub const SHUTDOWN_HOOK_DIR: &str = "/run/systemd/system-shutdown";
-pub const EJECT_HOOK: &str = "neurox-eject";
+/// Volume label of the installer ISO (`isoImage.volumeID`).
+pub const ISO_LABEL: &str = "NEUROX_INSTALL";
 
-/// A system-shutdown hook that ejects `device` at the very last moment of
-/// a reboot: the live system runs from the medium until then, so ejecting
-/// it earlier floods the console with SQUASHFS errors (ADR 0013 "Why").
-/// `--no-unmount` because the medium is still mounted under the root; the
-/// SCSI method also unlocks the drive door the mount holds.
-pub fn eject_hook_script(eject: &str, device: &str) -> String {
-    format!(
-        "#!/bin/sh\n\
-         # Written by the Neurox installer: eject the installation medium\n\
-         # at the end of the reboot into the installed system (ADR 0013).\n\
-         [ \"$1\" = reboot ] || exit 0\n\
-         if {eject} --no-unmount {device} 2>/dev/null || {eject} --no-unmount --scsi {device}; then\n\
-         \techo \"neurox: ejected {device}\"\n\
-         fi\n\
-         exit 0\n"
-    )
-}
+/// The device to eject at the next reboot. The ISO's system-shutdown hook
+/// (`systemd.shutdown.neurox-eject`, run by systemd-shutdown just before
+/// the final `reboot()`) ejects it there: the live system runs from the
+/// medium until then, so ejecting it earlier floods the console with
+/// SQUASHFS errors (ADR 0013 "Why").
+pub const EJECT_FLAG: &str = "/etc/neurox/eject-at-reboot";
 
 #[cfg(test)]
 mod tests {
@@ -219,14 +206,5 @@ mod tests {
                       /iso/nix-store.squashfs /nix/.ro-store squashfs ro 0 0\n";
         assert_eq!(mount_source(mounts, "/iso").as_deref(), Some("/dev/sr0"));
         assert_eq!(mount_source(mounts, "/isox"), None);
-    }
-
-    #[test]
-    fn eject_hook_runs_only_on_reboot() {
-        let script = eject_hook_script("/nix/store/x-util-linux/bin/eject", "/dev/sr0");
-        assert!(script.starts_with("#!/bin/sh\n"));
-        assert!(script.contains("[ \"$1\" = reboot ] || exit 0\n"));
-        assert!(script.contains("/nix/store/x-util-linux/bin/eject --no-unmount --scsi /dev/sr0"));
-        assert!(script.contains("echo \"neurox: ejected /dev/sr0\""));
     }
 }
