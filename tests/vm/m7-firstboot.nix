@@ -72,10 +72,14 @@ pkgs.testers.runNixOSTest {
     import json
 
     SERVER = "${nodes.server.networking.primaryIPAddress}"
-    SSH = ("ssh -i ~/.ssh/id_snakeoil -o StrictHostKeyChecking=no "
+    # -n: ssh must not read the test driver's stdin; BatchMode and a connect
+    # timeout so a problem fails instead of hanging.
+    SSH = ("ssh -n -o BatchMode=yes -o ConnectTimeout=20 -i ~/.ssh/id_snakeoil "
+           "-o StrictHostKeyChecking=no "
            f"-o UserKnownHostsFile=/dev/null alice@{SERVER} ")
 
     def as_alice(command, **kwargs):
+        kwargs.setdefault("timeout", 60)
         return client.succeed(SSH + "'" + command + "'", **kwargs)
 
     start_all()
