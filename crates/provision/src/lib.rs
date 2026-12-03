@@ -9,6 +9,7 @@
 pub mod agentd;
 pub mod disks;
 pub mod http;
+pub mod install;
 pub mod keys;
 pub mod userdata;
 
