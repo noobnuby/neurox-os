@@ -5,3 +5,6 @@
 .nixos-test-history
 .vm-*.log
 .claude/
+/out/
+.iso-build.log
+.kernel-build.log
