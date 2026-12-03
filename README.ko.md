@@ -7,9 +7,8 @@ AI 코딩 에이전트를 위한 서버 OS입니다. 사람은 SSH로 접속해 
 CLI, 접근성 트리)로 컴퓨터를 씁니다.
 
 > **상태: v0.1 개발 중.** 마일스톤 M0~M7이 구현되어 각 NixOS VM 수용 테스트를
-> 통과합니다. 설치 ISO(`nix build .#iso`)와 클라우드 이미지(`nix build .#qcow2`)는
-> flake에 정의되어 있지만 아직 빌드해서 시험해 보지 않았습니다. 호환성이 깨지는
-> 변경이 있을 수 있습니다.
+> 통과합니다. 설치 ISO는 빌드되지만, 실제 하드웨어에 설치해 보지는 않았습니다.
+> 호환성이 깨지는 변경이 있을 수 있습니다.
 
 ## 왜 만드나
 
@@ -27,7 +26,7 @@ CLI, 접근성 트리)로 컴퓨터를 씁니다.
 
 | 영역 | 내용 |
 | --- | --- |
-| Worktree | git worktree + 전용 btrfs 서브볼륨, mount/pid/user/net 네임스페이스, 메모리·CPU·태스크 한도가 걸린 cgroup, Landlock, seccomp. SSH를 끊거나 `agentd`를 재시작해도 에이전트는 계속 돕니다. |
+| Worktree | git worktree + 전용 btrfs 서브볼륨, mount/pid/user/net 네임스페이스, 메모리·CPU·태스크 한도가 걸린 cgroup, Landlock, seccomp. SSH를 끊거나 `agentd`를 재시작해도 에이전트는 계속 돕니다. 에이전트는 하위 worktree로 일을 나눌 수 있습니다(깊이와 개수 제한). |
 | 네트워크 | 모든 통신이 worktree별 프록시를 지나고, 호스트마다 `allow` / `ask` / `deny` 규칙이 적용됩니다. |
 | 자율 해결 | 명령이 실패하면 시스템 상태(OOM kill, 디스크, PSI 압력, 커널 오류, GPU)를 자동으로 넣어 주고, 자동 체크포인트, `verify` 명령, 재시도 한도, 롤백을 제공합니다. |
 | 승인과 비밀값 | 승인 대기열과 정책. 비밀값은 암호화되어 `agentd`만 보관하고 에이전트의 환경 변수나 파일에는 나타나지 않습니다. 승인 후 GitHub push/PR/병합. |
@@ -36,38 +35,93 @@ CLI, 접근성 트리)로 컴퓨터를 씁니다.
 | 구조화 UI | worktree별 헤드리스 디스플레이, 접근성 스냅샷 기반 브라우저 도구(CDP), AT-SPI 기반 데스크톱 앱 도구, 사람용 `screen capture`와 `screen view`(SSH 위 VNC). |
 | 에이전트 | Claude Code, Codex CLI 어댑터. 수동 작업용 `bash`. |
 | 비용 | worktree별 토큰 사용량과 비용, 100%에 도달하면 멈추는 예산. |
+| 설치와 업데이트 | 설치 ISO, 첫 부팅 때 `neurox.toml`로 설정되는 클라우드 이미지, 새 시스템이 부팅에 실패하면 이전 시스템으로 스스로 돌아오는 A/B 업데이트, `sys rollback`. |
+| 운영 | `sys gc`(디스크 85% 초과 시 자동 실행), `sys backup`, `gpu = true` worktree를 위한 GPU 대기열. |
+| 커널 보안 | 부팅이 끝나면 커널 모듈 로드를 잠그고, 커널 락다운을 `integrity` 모드로 켭니다. |
 
-## 빠른 시작 (VM)
+## 설치
 
-Nix(flakes 사용)가 설치된 Linux가 필요합니다. KVM을 강력히 권장합니다.
+### ISO로 설치 (USB 또는 VM)
 
-1. `nixos/hosts/neurox.nix`에 SSH 공개키를 넣습니다.
+```sh
+nix build .#iso          # result/iso/neurox-installer-*.iso, 약 1.8 GB
+```
 
-   ```nix
-   neurox.sshKeys = [ "ssh-ed25519 AAAA... you@host" ];
-   ```
+USB에 쓰거나(Rufus의 DD 모드, balenaEtcher, 또는
+`dd if=neurox-installer-*.iso of=/dev/sdX bs=4M`) VM에 연결합니다.
+**UEFI 부팅만** 지원하고, 보안 부팅(Secure Boot)은 꺼야 합니다.
 
-2. VM을 빌드해 띄우고 접속합니다.
+부팅한 뒤 실행합니다.
 
-   ```sh
-   nix build .#vm
-   ./result/bin/run-neurox-vm
-   ssh -p 2222 neurox@localhost
-   ```
+```sh
+sudo neurox-install
+```
 
-3. VM 안에서:
+디스크(지울 디스크의 이름을 직접 입력해 확인), SSH 키(붙여 넣거나 GitHub
+아이디로 가져오기), 기본 에이전트와 API 키를 물은 뒤, ISO에서 인터넷 없이
+설치합니다. 디스크는 GPT로 나누어 EFI 파티션과 btrfs 파티션(`@root`, `@nix`,
+`@home`, `@var-lib-neurox`)을 만듭니다. 질문 없이 설치하려면:
 
-   ```sh
-   neurox agent login claude          # API 키 입력 (agentd가 암호화해 보관)
-   cd ~/myrepo
-   neurox wt create login-fix "로그인 버그 고쳐줘" --agent claude
-   neurox wt list
-   neurox wt attach login-fix         # Ctrl-b d 로 분리
-   neurox review diff login-fix
-   neurox approve list
-   ```
+```sh
+sudo neurox-install --config neurox.toml --disk /dev/sda --api-key-file key.txt --yes
+```
 
-## NixOS 모듈로 쓰기
+재부팅한 뒤 `ssh 사용자@호스트`로 접속해 `neurox wt create`부터 시작하면 됩니다.
+
+### 클라우드·VM 이미지
+
+```sh
+nix build .#qcow2        # 범용 이미지, 첫 부팅 때 설정
+```
+
+첫 부팅 때 cloud-init user data에서 `neurox.toml`을 읽습니다. `cidata` 라벨의
+볼륨에 든 `user-data` 파일(TOML 자체, 또는 `#neurox-config` 다음에 TOML)이나
+`169.254.169.254` 메타데이터 서비스를 씁니다. 설정을 이미지에 미리 넣으려면:
+
+```sh
+neurox-image create --config neurox.toml --out neurox.qcow2
+```
+
+### `neurox.toml`
+
+```toml
+[user]
+name = "me"
+ssh_keys = ["ssh-ed25519 AAAA..."]
+github = "my-github-id"          # https://github.com/<id>.keys 의 키도 추가
+
+[agent]
+default = "claude"               # 또는 "codex", "shell"
+
+[network]
+allow = ["crates.io", "github.com"]
+
+[resources]                      # worktree별 한도
+memory = "8G"
+cpus = 4
+
+[system]
+hostname = "neurox"
+timezone = "Asia/Seoul"
+update_flake = "github:noobnuby/neurox-os"
+```
+
+API 키는 `neurox.toml`에 넣지 않습니다. 비밀값처럼 보이는 값이 있으면 거부합니다.
+키는 설치할 때 입력하거나, 첫 SSH 접속 후 `neurox agent login <에이전트>`로
+넣습니다(첫 접속 때 한 번 안내가 나옵니다).
+
+### 소스에서 VM으로 써 보기
+
+Nix(flakes 사용)가 설치된 Linux가 필요하고, KVM을 강력히 권장합니다.
+`nixos/hosts/neurox.nix`에 SSH 키(`neurox.sshKeys = [ "ssh-ed25519 ..." ];`)를 넣은 뒤:
+
+```sh
+nix build .#vm
+./result/bin/run-neurox-vm
+ssh -p 2222 neurox@localhost
+```
+
+### NixOS 모듈로 쓰기
 
 ```nix
 {
@@ -90,6 +144,19 @@ Nix(flakes 사용)가 설치된 Linux가 필요합니다. KVM을 강력히 권�
 }
 ```
 
+## 둘러보기
+
+```sh
+neurox agent login claude          # API 키 입력 (agentd가 암호화해 보관)
+cd ~/myrepo
+neurox wt create login-fix "로그인 버그 고쳐줘" --agent claude
+neurox wt list
+neurox wt attach login-fix         # Ctrl-b d 로 분리
+neurox review diff login-fix
+neurox approve list
+neurox sys status
+```
+
 ## CLI 요약
 
 모든 명령은 `--json`을 지원합니다. 종료 코드: 0 성공, 1 오류, 2 잘못된 사용,
@@ -106,9 +173,20 @@ Nix(flakes 사용)가 설치된 Linux가 필요합니다. KVM을 강력히 권�
 | `project mcp add/rm/list`, `project skill add/rm/list` | 외부 MCP 서버와 스킬 |
 | `agent login/logout/list`, `secret set/rm/list` | 에이전트 인증과 비밀값 |
 | `sys status/events/usage` | 자원, 사건, 비용 |
+| `sys update [--status]`, `sys rollback` | A/B 시스템 업데이트와 롤백 |
+| `sys gc`, `sys backup --to DIR` | 디스크 정리, 설정·데이터베이스·프로젝트 백업 |
 | `mcp serve`, `mcp log` | 내장 MCP 서버, MCP 호출 기록 |
 | `screen capture/view` | worktree의 가상 화면 보기 |
 | `config get/set` | 사용자 설정 |
+
+## 업데이트
+
+`neurox sys update`는 새 시스템을 빌드하거나(`--system <경로>`로 이미 빌드된 것을
+받거나) **한 번만** 시도하는 부팅 항목으로 설치하고, 지금 시스템을 기본값으로
+유지합니다. 재부팅 후 상태 검사(agentd와 SSH가 떠 있는지)를 통과하면 새 시스템이
+기본값이 됩니다. 패닉이 나거나, 멈추거나, 검사에 떨어지면 다음 부팅은 다시 이전
+시스템입니다. `neurox sys rollback`은 손으로 한 세대 전으로 되돌립니다. 실행 중인
+worktree는 끝날 때까지 기다리거나, 멈추거나(`--stop`), 알려 줍니다(`--refuse`).
 
 ## 구조
 
@@ -117,21 +195,24 @@ Nix(flakes 사용)가 설치된 Linux가 필요합니다. KVM을 강력히 권�
                                                           │
             ┌─────────────────────────────────────────────┤
             ▼                                             ▼
-   worktree 샌드박스 (작업마다)                  상태: SQLite, 스냅샷,
-   ├─ 에이전트 (Claude Code / Codex / bash)      비밀값, 승인, Nix 프로필
-   ├─ neurox mcp serve ── 에이전트 소켓 ──> agentd
+   worktree 샌드박스 (작업마다)                  상태: SQLite, 스냅샷, 비밀값,
+   ├─ 에이전트 (Claude Code / Codex / bash)      승인, Nix 프로필, 업데이트,
+   ├─ neurox mcp serve ── 에이전트 소켓 ──> agentd   GPU 대기열
    ├─ 네트워크 ── 프록시 ──> allow / ask / deny
    └─ Xvfb + Chromium (필요할 때)
 ```
 
-- `crates/agentd` – 데몬: worktree, 샌드박스, 프록시, 승인, 비밀값, 스냅샷,
-  의존성, MCP 게이트웨이, 화면.
-- `crates/neurox` – CLI와 내장 MCP 서버.
-- `crates/neurox-core` – CLI와 `agentd`가 공유하는 타입과 API.
-- `crates/adapters` – 에이전트별 설정 생성(Claude Code, Codex, shell).
-- `crates/screen` – X 스크린샷.
-- `nixos/` – NixOS 모듈, `skills/system/` – 시스템 스킬,
-  `tests/vm/` – 마일스톤별 NixOS VM 테스트.
+| 경로 | 내용 |
+| --- | --- |
+| `crates/agentd` | 데몬: worktree, 샌드박스, 프록시, 승인, 비밀값, 스냅샷, 의존성, MCP 게이트웨이, 화면, 업데이트, gc, 백업, GPU 대기열 |
+| `crates/neurox` | CLI와 내장 MCP 서버 |
+| `crates/neurox-core` | CLI와 `agentd`가 공유하는 타입과 API, `neurox.toml` 모델 |
+| `crates/adapters` | 에이전트별 설정 생성(Claude Code, Codex, shell) |
+| `crates/provision` | `neurox-install`, `neurox-firstboot`, `neurox-image` |
+| `crates/screen` | X 스크린샷 |
+| `nixos/` | NixOS 모듈(기본 시스템, agentd, 업데이트, 첫 부팅, 이미지, 설치기) |
+| `skills/system/` | 모든 에이전트가 받는 시스템 스킬 |
+| `tests/vm/` | NixOS VM 테스트: 마일스톤마다 하나, M7은 세 개 |
 
 ## 문서
 
@@ -141,7 +222,9 @@ Nix(flakes 사용)가 설치된 Linux가 필요합니다. KVM을 강력히 권�
 
 ## 개발
 
-크레이트는 Linux 전용입니다(PTY, 네임스페이스, Landlock).
+크레이트는 Linux 전용입니다(PTY, 네임스페이스, Landlock). 커널을 락다운을 켠
+설정으로 빌드하므로, 처음 Nix 빌드할 때 커널을 직접 컴파일합니다(바이너리 캐시
+없음, 디스크 수 GB 필요).
 
 ```sh
 nix develop
@@ -149,8 +232,8 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
-nix flake check -L                                     # 패키지 + 모든 VM 테스트
-nix build -L .#checks.x86_64-linux.vm-m6 --no-link     # VM 테스트 하나
+nix flake check -L                                         # 패키지 + 모든 VM 테스트
+nix build -L .#checks.x86_64-linux.vm-m7-update --no-link  # VM 테스트 하나
 ```
 
 규칙(`CLAUDE.md` 참고): 모든 기능에 테스트를 함께 작성하고, 테스트 밖에서
@@ -167,7 +250,9 @@ nix build -L .#checks.x86_64-linux.vm-m6 --no-link     # VM 테스트 하나
 - [x] M4 프로젝트 의존성(`project.toml`, Nix 백엔드)
 - [x] M5 MCP와 스킬, Codex 어댑터
 - [x] M6 구조화 UI(디스플레이, 브라우저, AT-SPI, 화면)
-- [x] M7 설치, cloud-init, `neurox-image`, A/B 업데이트, `sys gc/backup/update/rollback`, GPU 대기열
+- [x] M7 설치, cloud-init, `neurox-image`, A/B 업데이트, `sys gc/backup/update/rollback`, GPU 대기열, 커널 락다운
+- [ ] 실제 하드웨어 설치, 실제 Claude Code / Codex 세션으로 시험
+- [ ] v0.1 이후: 자체 경량 패키지 저장소, eBPF 추적, 보안 부팅
 
 ## 라이선스
 
