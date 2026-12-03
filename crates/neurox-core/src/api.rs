@@ -131,9 +131,11 @@ impl WtStatus {
                     WaitingApproval | Paused | Done | Failed | BudgetExceeded
                 )
                 | (WaitingApproval, Running | Paused)
-                | (Paused, Running)
-                | (BudgetExceeded, Running | Paused)
-                | (Failed, Running)
+                // Resuming a GPU worktree waits for a free GPU like creating
+                // one does (ADR 0012).
+                | (Paused, Running | Queued)
+                | (BudgetExceeded, Running | Paused | Queued)
+                | (Failed, Running | Queued)
         )
     }
 
@@ -414,6 +416,12 @@ pub struct GpuStatus {
     pub memory_used_bytes: u64,
     pub memory_total_bytes: u64,
     pub utilization_percent: Option<f32>,
+    /// Device index (`/dev/nvidia<N>`, `CUDA_VISIBLE_DEVICES`), M7.
+    #[serde(default)]
+    pub index: Option<u32>,
+    /// Worktree the GPU queue assigned this GPU to (ADR 0012).
+    #[serde(default)]
+    pub worktree: Option<WtName>,
 }
 
 /// PSI `some avg10` values in percent.
@@ -616,6 +624,9 @@ pub struct BackupReport {
     /// Files written, relative to `path`.
     pub files: Vec<String>,
     pub bytes: u64,
+    /// What was skipped and why (e.g. snapshots not on btrfs).
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 method!(
@@ -1303,6 +1314,9 @@ mod tests {
         assert!(!Paused.can_become(Done));
         assert!(!Creating.can_become(Paused));
         assert!(!WaitingApproval.can_become(Done));
+        assert!(Creating.can_become(Queued) && Queued.can_become(Running));
+        assert!(Paused.can_become(Queued) && Queued.can_become(Paused));
+        assert!(!Queued.can_become(Done) && !Running.can_become(Queued));
     }
 
     #[test]

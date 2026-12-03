@@ -40,20 +40,70 @@ in
         `boot.kernelModules` to load it at boot.
       '';
     };
+
+    kernel.lockdown = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Kernel lockdown in `integrity` mode, switched on after boot next to
+        the module lock (docs/decisions/0005 part B, ADR 0012). Needs a
+        kernel built with `SECURITY_LOCKDOWN_LSM`, which the NixOS kernel is
+        not, so every image builds its own kernel (no binary cache).
+        Lockdown then refuses /dev/mem, /dev/kmem, /proc/kcore writes,
+        kexec, unsigned modules, iopl/ioperm, MSR writes and similar, even
+        for root.
+      '';
+    };
   };
 
   config = {
     system.stateVersion = "26.05";
 
-    # Latest LTS kernel (docs/spec.md §4). The kernel itself is not modified.
-    # STRICT_DEVMEM is on in the NixOS kernel. Lockdown (docs/decisions/0005):
-    # module loading is locked after boot now; the lockdown LSM needs a
-    # custom kernel and comes with the M7 image build.
+    # Latest LTS kernel (docs/spec.md §4). STRICT_DEVMEM is on in the NixOS
+    # kernel. Lockdown (docs/decisions/0005): module loading is locked after
+    # boot (part A); with `neurox.kernel.lockdown` the kernel is rebuilt
+    # with the lockdown LSM, which starts as `none` (so boot can load its
+    # modules) and is raised to `integrity` after the module lock (part B).
     boot.kernelPackages = lib.mkDefault pkgs.linuxPackages;
+    boot.kernelPatches = lib.mkIf cfg.kernel.lockdown [
+      {
+        name = "neurox-lockdown";
+        patch = null;
+        # nixpkgs' common config sets SECURITY_LOCKDOWN_LSM = no.
+        structuredExtraConfig = with lib.kernel; {
+          SECURITY_LOCKDOWN_LSM = lib.mkForce yes;
+          SECURITY_LOCKDOWN_LSM_EARLY = no;
+          LOCK_DOWN_KERNEL_FORCE_NONE = yes;
+        };
+      }
+    ];
     security.lockKernelModules = cfg.kernel.lockModules;
     boot.supportedFilesystems = [ "btrfs" ];
     # Landlock must be an active LSM; agentd refuses to start agents without it.
-    security.lsm = [ "landlock" ];
+    # Lockdown first, as in the kernel's default CONFIG_LSM order.
+    security.lsm = lib.mkMerge [
+      [ "landlock" ]
+      (lib.mkIf cfg.kernel.lockdown (lib.mkBefore [ "lockdown" ]))
+    ];
+
+    systemd.services.neurox-kernel-lockdown = lib.mkIf cfg.kernel.lockdown {
+      description = "Kernel lockdown (integrity)";
+      wantedBy = [ config.systemd.defaultUnit ];
+      # After the module lock (part A) and everything the default target
+      # starts, like that lock.
+      after = [ "disable-kernel-module-loading.service" config.systemd.defaultUnit ];
+      # No condition on /sys/kernel/security/lockdown: a kernel without the
+      # LSM must fail this unit visibly, not skip it.
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      # Lockdown can only be raised, never lowered, until the next boot.
+      script = ''
+        echo integrity > /sys/kernel/security/lockdown
+        grep -q '\[integrity\]' /sys/kernel/security/lockdown
+      '';
+    };
     # No kexec or hibernation images (docs/spec.md §5).
     security.protectKernelImage = true;
     # bwrap creates user namespaces as the unprivileged user.

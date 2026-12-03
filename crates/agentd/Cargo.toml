@@ -16,7 +16,8 @@ getrandom.workspace = true
 landlock.workspace = true
 libc.workspace = true
 nix.workspace = true
-rusqlite.workspace = true
+# `backup`: the SQLite online backup API for `sys backup` (ADR 0012).
+rusqlite = { workspace = true, features = ["backup"] }
 rustix.workspace = true
 seccompiler.workspace = true
 serde.workspace = true

@@ -171,6 +171,8 @@ async fn dispatch(daemon: &Arc<Daemon>, request: Request) -> Outcome {
         SysStatus::NAME => call::<SysStatus, _, _>(p, |()| async { d.sys_status() }).await,
         SysEvents::NAME => call::<SysEvents, _, _>(p, |p| async move { d.sys_events(&p) }).await,
         SysUsage::NAME => call::<SysUsage, _, _>(p, |p| async move { d.sys_usage(&p) }).await,
+        SysGc::NAME => call::<SysGc, _, _>(p, |p| d.sys_gc(p)).await,
+        SysBackup::NAME => call::<SysBackup, _, _>(p, |p| d.sys_backup(p)).await,
         SnapList::NAME => call::<SnapList, _, _>(p, |p| async move { d.snap_list(&p.name) }).await,
         SnapCreate::NAME => {
             call::<SnapCreate, _, _>(p, |p| async move { d.snap_create(&p.name, p.reason).await })

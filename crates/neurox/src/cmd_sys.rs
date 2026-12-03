@@ -2,7 +2,10 @@
 //!
 //! OWNER: M2 subagent "events" (human-readable output).
 
-use neurox_core::api::{Severity, SysEvent, SysEvents, SysEventsParams, SysStatus, SystemStatus};
+use neurox_core::api::{
+    GcReport, Severity, SysBackup, SysBackupParams, SysEvent, SysEvents, SysEventsParams, SysGc,
+    SysGcParams, SysStatus, SystemStatus,
+};
 use neurox_core::names::WtName;
 
 use crate::format::timestamp;
@@ -41,6 +44,79 @@ pub async fn events(
     for event in &events {
         println!("{}", event_line(event));
     }
+    Ok(())
+}
+
+/// `neurox sys gc [--dry-run]`.
+pub async fn gc(json: bool, c: &mut Client, dry_run: bool) -> anyhow::Result<()> {
+    let report = c.call::<SysGc>(SysGcParams { dry_run }).await?;
+    if json {
+        return crate::print_json(&report);
+    }
+    print!("{}", gc_text(&report));
+    Ok(())
+}
+
+fn gc_text(r: &GcReport) -> String {
+    let verb = if r.dry_run { "would remove" } else { "removed" };
+    let mut out = String::new();
+    for (what, list) in [
+        ("snapshot", &r.snapshots),
+        ("leftover", &r.worktrees),
+        ("profile", &r.profiles),
+    ] {
+        for item in list {
+            out.push_str(&format!("{verb} {what} {item}\n"));
+        }
+    }
+    out.push_str(&format!(
+        "{} snapshots, {} leftovers of removed worktrees, {} profiles {verb}\n",
+        r.snapshots.len(),
+        r.worktrees.len(),
+        r.profiles.len()
+    ));
+    if r.dry_run {
+        out.push_str("Nix store: not collected in a dry run\n");
+    } else {
+        out.push_str(&format!(
+            "Nix store: {:.1} MiB freed\nDISK  / {:.0}% -> {:.0}%\n",
+            r.store_bytes_freed as f64 / (1024.0 * 1024.0),
+            r.disk_percent_before,
+            r.disk_percent_after
+        ));
+    }
+    out
+}
+
+/// `neurox sys backup --to DIR [--snapshots] [--include-secrets]`.
+pub async fn backup(
+    json: bool,
+    c: &mut Client,
+    to: &std::path::Path,
+    snapshots: bool,
+    include_secrets: bool,
+) -> anyhow::Result<()> {
+    // agentd has another working directory.
+    let to = std::path::absolute(to)?;
+    let report = c
+        .call::<SysBackup>(SysBackupParams {
+            to,
+            snapshots,
+            include_secrets,
+        })
+        .await?;
+    if json {
+        return crate::print_json(&report);
+    }
+    for w in &report.warnings {
+        eprintln!("warning: {w}");
+    }
+    println!(
+        "{} files, {:.1} MiB written to {}",
+        report.files.len(),
+        report.bytes as f64 / (1024.0 * 1024.0),
+        report.path.display()
+    );
     Ok(())
 }
 
@@ -105,8 +181,14 @@ fn status_text(s: &SystemStatus) -> String {
             .utilization_percent
             .map(|u| format!(", {u:.0}% busy"))
             .unwrap_or_default();
+        let index = g.index.map(|i| format!("{i}: ")).unwrap_or_default();
+        let owner = g
+            .worktree
+            .as_ref()
+            .map(|w| format!(" -> {w}"))
+            .unwrap_or_default();
         out.push_str(&format!(
-            "GPU   {} {}{util}\n",
+            "GPU   {index}{} {}{util}{owner}\n",
             g.name,
             gb(g.memory_used_bytes, g.memory_total_bytes)
         ));
@@ -170,6 +252,8 @@ mod tests {
                 memory_used_bytes: 22 * G,
                 memory_total_bytes: 24 * G,
                 utilization_percent: Some(87.0),
+                index: Some(0),
+                worktree: Some(WtName::parse("train")?),
             }],
             pressure: Pressure {
                 cpu: 1.5,
@@ -185,7 +269,7 @@ mod tests {
         assert_eq!(lines[2], "DISK  / 91% (91.0/100.0 GB)");
         assert_eq!(
             lines[3],
-            "GPU   NVIDIA GeForce RTX 4090 22.0/24.0 GB, 87% busy"
+            "GPU   0: NVIDIA GeForce RTX 4090 22.0/24.0 GB, 87% busy -> train"
         );
         assert_eq!(lines[4], "PSI   cpu 1.5%  memory 61.0%  io 0.0%");
         assert_eq!(lines[6], "recent:");
@@ -198,5 +282,28 @@ mod tests {
         };
         assert!(status_text(&quiet).ends_with("no warnings in the last 10 minutes\n"));
         Ok(())
+    }
+
+    #[test]
+    fn gc_summary() {
+        let r = GcReport {
+            dry_run: true,
+            snapshots: vec!["a/100-1".into()],
+            ..Default::default()
+        };
+        let text = gc_text(&r);
+        assert!(
+            text.starts_with("would remove snapshot a/100-1\n"),
+            "{text}"
+        );
+        assert!(text.contains("1 snapshots, 0 leftovers"), "{text}");
+        let done = gc_text(&GcReport {
+            dry_run: false,
+            store_bytes_freed: 3 * 1024 * 1024,
+            disk_percent_before: 90.0,
+            disk_percent_after: 70.0,
+            ..Default::default()
+        });
+        assert!(done.contains("3.0 MiB freed\nDISK  / 90% -> 70%"), "{done}");
     }
 }

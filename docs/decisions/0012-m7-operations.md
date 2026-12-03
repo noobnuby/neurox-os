@@ -108,3 +108,97 @@
 
 - `sys.update`, `sys.update_status`, `sys.rollback`, `sys.gc`,
   `sys.backup`; `WtStatus::Queued`; `GpuInfo` in `sys.status`.
+
+## Decisions in implementation (part C)
+
+**Disk (`sys gc`, `agentd/src/gc.rs`)**
+
+- `snap.retention_days` (default 14, 0–3650). `0` means every snapshot is
+  past retention, so only the newest of each existing worktree stays (the
+  newest by name and the newest with a database row are both kept).
+- **스펙 공백**: snapshots of *removed* worktrees (`removed-<ts>` and the
+  ones left without rows) have no "newest" protection: they are the safety
+  net for `retention_days` after `wt rm`, then they and their directory go.
+- Leftovers of removed worktrees: entries named after a worktree id with no
+  database record in `worktrees/`, `state/`, the proxy and agent socket
+  directories and `profiles/worktrees/`. Only names that parse as a worktree
+  id (or snapshot id, profile hash) are considered; anything else is never
+  touched. Symlinks are unlinked, never followed. Subvolumes (inode 256) are
+  removed with `btrfs subvolume delete`.
+- Profiles: kept when a project generation (`gen-*`) or an existing
+  worktree's link points at them; old generations are **not** pruned
+  (rollback keeps working; **스펙 공백**: a generation limit may follow).
+  GC roots `<hash>-<n>` of removed profiles go; `mcp-*` roots stay.
+  Unfinished `.tmp-*` builds go after an hour.
+- `nix-collect-garbage` without `-d` (old system generations stay for
+  `sys rollback`); freed bytes parsed from its summary line. `--dry-run`
+  does not run Nix (`store_bytes_freed` is 0). The file part runs under the
+  lifecycle lock (no worktree is created/started/removed meanwhile); the
+  store collection after it.
+- Automatic: `/` above 85 % (checked a minute after start, then every 10
+  minutes) runs gc and records a `disk` warning event with the bytes freed
+  (no notification, ADR 0011).
+
+**Backups (`sys backup`, `agentd/src/backup.rs`)**
+
+- Layout: `config/neurox.toml` (first of `/etc/neurox/neurox.toml`,
+  `/etc/nixos/neurox.toml`), `config/agentd.toml` (the file agentd read),
+  `agentd.db` (SQLite online backup API), `projects/<project-id>/project.{toml,lock}`,
+  `snapshots/<wt>/<snap>.btrfs` (+ `.index`), `secrets/{agents,named}/*.enc`,
+  `MANIFEST.json` (path, size, SHA-256 of every other file; projects;
+  warnings). `BackupReport` gained `warnings` (additive).
+- Known projects = repositories of existing worktrees and of project network
+  rules; repositories of worktrees already removed are not known.
+- Ownership (decided): built by root in a fresh 0700 root-owned directory
+  (nothing can be planted meanwhile), then handed to the human user
+  (directories 0700, files 0600, `lchown`) because the human asked for it
+  and must be able to move it. `--to` must be absolute; created (0700,
+  human) if missing; an existing `neurox-backup-<ts>` is never reused.
+  Project files are opened with `O_NOFOLLOW` (a symlinked `project.toml`
+  becomes a warning). A failed backup removes its directory.
+- `--snapshots`: only read-only subvolumes (`btrfs property get ro`); off
+  btrfs a warning instead. `--include-secrets`: only `*.enc` files, never
+  `master.key`, so the copied secrets are usable only with this machine's
+  key (a warning says so).
+- `wt.auto_push` (default false): when a worktree ends `done`, agentd asks
+  for a `git_push` through the same gate as an agent's push
+  (`requested_by = "agentd"`), waiting up to 24 h; the outcome is a
+  worktree event.
+
+**GPU queue (`agentd/src/gpu.rs`)**
+
+- Tables `gpu_assignments` and `gpu_queue` in `agentd.db` (survive
+  restarts). Inventory: `nvidia-smi --query-gpu=index,name`, read once;
+  `gpu.fake_devices` (agentd.toml; NixOS `services.agentd.gpu.fakeDevices`)
+  for tests. A GPU worktree on a machine without any GPU fails instead of
+  waiting forever.
+- Admission at create and resume: the lowest free GPU unless others are
+  already queued (first come, first served), otherwise `queued`. Added
+  transitions `paused | failed | budget_exceeded -> queued` (a resumed GPU
+  worktree waits like a new one). `wt stop` of a queued worktree makes it
+  `paused` and leaves the queue; `wt resume` of a queued one is refused.
+- A background task (woken on every release, otherwise every 30 s) releases
+  GPUs of worktrees that are not creating/running/waiting_approval, drops
+  queue entries no longer `queued`, and starts queued worktrees in order.
+- `sys status`: `GpuStatus.index` and `GpuStatus.worktree` (additive; this
+  is the "GpuInfo" above).
+- **보안 경계 변경**: a GPU worktree's sandbox gets `--dev-bind-try` of
+  `/dev/nvidia<N>` (its GPU only) and the shared `/dev/nvidiactl`,
+  `/dev/nvidia-uvm`, `/dev/nvidia-uvm-tools`, plus `--ro-bind-try
+  /run/opengl-driver` (libcuda), also added to the Landlock read-only list.
+  Env `CUDA_VISIBLE_DEVICES=<N>`, `CUDA_DEVICE_ORDER=PCI_BUS_ID`. Landlock
+  and seccomp are otherwise unchanged: `/dev` was already writable inside
+  (bwrap's private `/dev` holds only what is bound into it) and seccomp is a
+  deny list that does not include `ioctl`/`mmap`. The control nodes are
+  shared by all GPU worktrees, as CUDA requires; separation between GPUs
+  relies on the per-GPU node.
+
+**Kernel lockdown, part B (`nixos/modules/base.nix`)**
+
+- `neurox.kernel.lockdown` (default true, on in tests): kernel patch
+  `neurox-lockdown` with `SECURITY_LOCKDOWN_LSM = mkForce yes` (nixpkgs sets
+  `no`), `SECURITY_LOCKDOWN_LSM_EARLY = no`, `LOCK_DOWN_KERNEL_FORCE_NONE =
+  yes`; `lockdown` first in `security.lsm`; `neurox-kernel-lockdown.service`
+  writes `integrity` after `disable-kernel-module-loading.service` and fails
+  visibly on a kernel without the LSM. Checked by the M0 VM test. Every
+  image builds its own kernel (evaluated only; not built here).

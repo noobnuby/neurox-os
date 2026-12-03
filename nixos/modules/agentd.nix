@@ -25,7 +25,13 @@ let
       tasks = cfg.resources.tasks;
       cpu_quota = cfg.resources.cpuQuota;
     };
+    # GPU queue (ADR 0012).
+    gpu.fake_devices = cfg.gpu.fakeDevices;
   };
+  # nvidia-smi for the GPU inventory, when the NVIDIA driver is configured.
+  nvidiaTools = lib.optional
+    (lib.elem "nvidia" (config.services.xserver.videoDrivers or [ ]))
+    config.hardware.nvidia.package.bin;
 in
 {
   options.services.agentd = {
@@ -130,6 +136,16 @@ in
         description = "systemd CPUQuota per worktree; empty for no limit.";
       };
     };
+
+    gpu.fakeDevices = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 0;
+      description = ''
+        For tests: make agentd believe this many GPUs (`fake0`, …) exist
+        instead of asking `nvidia-smi` (ADR 0012). No device nodes are
+        created; worktrees only get `CUDA_VISIBLE_DEVICES`.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -146,7 +162,8 @@ in
       restartTriggers = [ agentdConfig ];
       environment.RUST_LOG = cfg.logLevel;
       # Tools agentd runs: git (as the user), btrfs, bwrap, setsid, rsync, systemd-run.
-      path = [ pkgs.git pkgs.btrfs-progs pkgs.bubblewrap pkgs.util-linux pkgs.rsync pkgs.curl config.nix.package config.systemd.package ];
+      # nix-collect-garbage (sys gc) comes with config.nix.package.
+      path = [ pkgs.git pkgs.btrfs-progs pkgs.bubblewrap pkgs.util-linux pkgs.rsync pkgs.curl config.nix.package config.systemd.package ] ++ nvidiaTools;
       serviceConfig = {
         Type = "simple";
         ExecStart = "${cfg.package}/bin/agentd --socket /run/agentd/agentd.sock --config /etc/neurox/agentd.toml";

@@ -155,6 +155,15 @@ impl Store {
             params![name.as_str()],
         )
     }
+
+    /// Deletes the metadata of one snapshot (`sys gc`, ADR 0012). Returns
+    /// whether a row was removed.
+    pub fn delete(&self, name: &WtName, id: &str) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute(
+            "DELETE FROM snapshots WHERE worktree = ?1 AND id = ?2",
+            params![name.as_str(), id],
+        )? > 0)
+    }
 }
 
 #[cfg(test)]
@@ -208,6 +217,11 @@ mod tests {
 
         // Duplicate ids are rejected.
         assert!(store.insert(&r2).is_err());
+
+        assert!(store.delete(&b, "101-1")?);
+        assert!(!store.delete(&b, "101-1")?);
+        assert!(store.list(&b)?.is_empty());
+        store.insert(&r3)?;
 
         assert_eq!(store.forget(&a)?, 2);
         assert!(store.list(&a)?.is_empty());
