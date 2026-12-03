@@ -30,6 +30,7 @@ pub mod server;
 pub mod shim;
 pub mod skills;
 pub mod snapshot;
+pub mod update;
 pub mod usage;
 pub mod util;
 pub mod verify;

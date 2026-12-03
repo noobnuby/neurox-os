@@ -38,6 +38,8 @@ pub struct Config {
     /// The system skills layer (ADR 0009). Default: `share/neurox/skills/system`
     /// of the package that holds the agentd executable.
     pub skills_dir: Option<PathBuf>,
+    /// A/B system updates (ADR 0012).
+    pub update: crate::update::UpdateConfig,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -79,6 +81,7 @@ impl Default for Config {
             nixpkgs: PathBuf::from("/run/current-system/nixpkgs"),
             gcroots_dir: PathBuf::from("/nix/var/nix/gcroots/neurox"),
             skills_dir: None,
+            update: crate::update::UpdateConfig::default(),
         }
     }
 }
