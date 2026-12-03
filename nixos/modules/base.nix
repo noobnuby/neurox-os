@@ -5,6 +5,8 @@ let
   cfg = config.neurox;
 in
 {
+  imports = [ ./update.nix ];
+
   options.neurox = {
     user = lib.mkOption {
       type = lib.types.str;

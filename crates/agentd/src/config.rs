@@ -38,6 +38,8 @@ pub struct Config {
     /// The system skills layer (ADR 0009). Default: `share/neurox/skills/system`
     /// of the package that holds the agentd executable.
     pub skills_dir: Option<PathBuf>,
+    /// A/B system updates (ADR 0012).
+    pub update: crate::update::UpdateConfig,
     /// GPU queue (ADR 0012).
     pub gpu: GpuConfig,
     /// The file this configuration was read from (`sys backup` copies it).
@@ -94,6 +96,7 @@ impl Default for Config {
             skills_dir: None,
             gpu: GpuConfig::default(),
             source: None,
+            update: crate::update::UpdateConfig::default(),
         }
     }
 }

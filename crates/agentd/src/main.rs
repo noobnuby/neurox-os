@@ -51,6 +51,18 @@ enum Cmd {
     /// Internal: skill files, run as the human user (JSON on stdin/stdout).
     #[command(hide = true)]
     Skills,
+    /// Boot health check after an update (neurox-boot-check.service, ADR 0012).
+    BootCheck {
+        /// agentd's state directory (holds `update/pending.json`).
+        #[arg(long, default_value = "/var/lib/neurox")]
+        state_dir: PathBuf,
+        /// Seconds agentd and the required units get to come up.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// A unit that must be active (repeatable), e.g. sshd.service.
+        #[arg(long = "require-unit")]
+        units: Vec<String>,
+    },
     /// Internal: applies Landlock and seccomp, then execs the agent.
     #[command(hide = true)]
     SandboxExec {
@@ -119,6 +131,14 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some(Cmd::BootCheck {
+            state_dir,
+            timeout,
+            units,
+        }) => {
+            init_tracing();
+            report(runtime().and_then(|rt| rt.block_on(boot_check(state_dir, timeout, units))))
+        }
         Some(Cmd::Shim { spec }) => {
             init_tracing();
             report(runtime().and_then(|rt| rt.block_on(agentd::shim::run(&spec))))
@@ -152,8 +172,29 @@ async fn serve(socket: PathBuf, config: PathBuf) -> anyhow::Result<()> {
         tracing::error!(error = %e.message, "recovery incomplete");
     }
     daemon.start_background();
+    daemon.start_update_watch();
     agentd::listener::run(&socket, daemon, shutdown_signal()).await?;
     Ok(())
+}
+
+async fn boot_check(state_dir: PathBuf, timeout: u64, units: Vec<String>) -> anyhow::Result<()> {
+    use agentd::update::check::{BootCheck, Outcome};
+    let exe = std::env::current_exe().context("locating agentd executable")?;
+    let check = BootCheck {
+        runner: Arc::new(agentd::deps::SystemRunner),
+        paths: agentd::update::system::SystemPaths::new(&state_dir),
+        neurox: exe.with_file_name("neurox"),
+        units,
+        timeout: std::time::Duration::from_secs(timeout),
+        poll: std::time::Duration::from_secs(2),
+        boot_id: agentd::util::boot_id(),
+    };
+    match check.check().await {
+        Outcome::Failed { entry, message } => {
+            anyhow::bail!("boot check of {entry} failed: {message}; rebooting")
+        }
+        _ => Ok(()),
+    }
 }
 
 async fn shutdown_signal() {

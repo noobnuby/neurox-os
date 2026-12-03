@@ -202,3 +202,60 @@
   writes `integrity` after `disable-kernel-module-loading.service` and fails
   visibly on a kernel without the LSM. Checked by the M0 VM test. Every
   image builds its own kernel (evaluated only; not built here).
+## Decisions in implementation (part A: updates and rollback)
+
+- **Mechanism**: `nix build <flake>#nixosConfigurations."<host>".config.system.build.toplevel`
+  (or `--system <store path>`; the CLI resolves `./result`) → read-only
+  btrfs snapshot of `/` into `/.snapshots/system-<gen>-<ts>` (newest 3
+  kept; skipped with a warning where `/` is not btrfs) →
+  `nix-env -p /nix/var/nix/profiles/system --set` →
+  `switch-to-configuration boot` → `bootctl set-default <running entry>`
+  (the EFI variable overrides the `loader.conf` default that
+  `switch-to-configuration` just changed) →
+  `/var/lib/neurox/update/pending.json` → `bootctl set-oneshot <new entry>`.
+  If activation fails, the profile and the default are put back.
+- **Boot check** is `agentd boot-check` (Rust, unit-tested) run by
+  `neurox-boot-check.service`, which starts only when `pending.json`
+  exists (`ConditionPathExists`). It removes the file first, then acts
+  only if the booted entry (`LoaderEntrySelected`) is the pending one, so
+  a normal boot, a boot picked from the menu or a fallback boot never
+  reboots and never changes the default. It reports to agentd through
+  `update/last-check.json`; agentd reconciles its record at start (and
+  keeps checking for 15 minutes) and on every `sys update --status`. No
+  new API method was needed. **스펙 공백**: the unit has no
+  `FailureAction=reboot` (a broken check binary could loop); if the check
+  cannot run at all, the new system stays up without being the default,
+  so the next reboot is the old one.
+- **Fallback detection**: after a reboot, running generation = target →
+  `trying`, then `succeeded` when the check passed; ≠ target →
+  `rolled_back` with the check's message, or "did not finish booting" when
+  there is none (panic, hang, power loss). The profile is then pointed
+  back at the running generation (`nix-env --switch-generation`); the
+  failed generation stays listed.
+- **Fallbacks on every boot** (only with systemd-boot): `panic=10`, and
+  `JobTimeoutSec=10min` + `JobTimeoutAction=reboot-force` on
+  `multi-user.target` (`neurox.update.hangTimeout`). A machine whose
+  normal boot takes longer would reboot in a loop; the value is an option.
+  No hardware watchdog integration yet.
+- **Side effect**: once `sys update` or `sys rollback` set
+  `LoaderEntryDefault`, a manual `nixos-rebuild boot/switch` no longer
+  changes the boot default (the EFI variable wins over `loader.conf`)
+  until the next `sys update`; `bootctl set-default ""` clears it.
+- **Running worktrees**: `--wait` (default without a terminal) polls every
+  5 s; `--timeout` ends it as `failed`. `--stop` stops them and records
+  them in the update; they resume after the reboot when `wt.auto_resume`
+  is on, or at once if the update fails before the reboot. `--refuse`
+  fails with `INVALID_STATE` and `data.running`; on a terminal the CLI
+  sends `refuse`, then asks stop / wait / cancel.
+- **Up to date**: a system equal to the running one ends as `idle`
+  ("already up to date"), not as an error.
+- **`sys rollback`** goes to the newest generation older than the running
+  one: `set-default`, clear a pending one-shot, `nix-env
+  --switch-generation`; a `ready_to_reboot` update becomes `failed`
+  ("cancelled").
+- **Configuration**: `neurox.update.{flake,host,keepSnapshots,bootCheck.timeout,bootCheck.units,hangTimeout,panicTimeout}`
+  (NixOS) → `[update]` in agentd.toml. Part B maps `[system] update_flake`
+  of `neurox.toml` onto `neurox.update.flake`.
+- **VM test** (`vm-m7-update`) has an ext4 root: `useBootLoader` disks come
+  from `make-disk-image`, which only makes ext4, so the snapshot step is
+  covered by unit tests only.

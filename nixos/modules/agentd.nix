@@ -27,6 +27,8 @@ let
     };
     # GPU queue (ADR 0012).
     gpu.fake_devices = cfg.gpu.fakeDevices;
+    # A/B updates (ADR 0012), set from `neurox.update` (update.nix).
+    update = cfg.update;
   };
   # nvidia-smi for the GPU inventory, when the NVIDIA driver is configured.
   nvidiaTools = lib.optional
@@ -116,6 +118,12 @@ in
         Host names worktrees may reach through the proxy: exact names or
         `*.suffix`. Everything else is refused (the `ask` flow is M3).
       '';
+    };
+
+    update = lib.mkOption {
+      type = toml.type;
+      default = { };
+      description = "`[update]` of agentd.toml (A/B updates); set by `neurox.update`.";
     };
 
     resources = {

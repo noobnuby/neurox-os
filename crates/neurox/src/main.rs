@@ -14,6 +14,7 @@ mod cmd_screen;
 mod cmd_secret;
 mod cmd_snap;
 mod cmd_sys;
+mod cmd_update;
 mod cmd_usage;
 mod display;
 mod format;
@@ -174,6 +175,44 @@ enum SysCmd {
         /// Also copy the encrypted secret store (never its master key).
         #[arg(long)]
         include_secrets: bool,
+    },
+    /// Install a new system that boots once; it becomes the default only
+    /// after its boot check passes (A/B update).
+    Update {
+        /// Show the last or current update instead.
+        #[arg(long, conflicts_with_all = ["flake", "system", "stop", "wait", "refuse", "timeout", "reboot"])]
+        status: bool,
+        /// Flake to build `nixosConfigurations.<host>` from (default:
+        /// update_flake in neurox.toml).
+        #[arg(long, conflicts_with = "system")]
+        flake: Option<String>,
+        /// An already built system (store path or `./result`), for offline
+        /// updates.
+        #[arg(long)]
+        system: Option<PathBuf>,
+        /// Stop running worktrees first.
+        #[arg(long, conflicts_with_all = ["wait", "refuse"])]
+        stop: bool,
+        /// Wait until no worktree is running (default without a terminal).
+        #[arg(long, conflicts_with = "refuse")]
+        wait: bool,
+        /// Fail if a worktree is running.
+        #[arg(long)]
+        refuse: bool,
+        /// Give up waiting for worktrees after this many seconds.
+        #[arg(long, value_name = "SECS")]
+        timeout: Option<u64>,
+        /// Reboot into the new system right away.
+        #[arg(long)]
+        reboot: bool,
+    },
+    /// Make the previous NixOS generation the default boot entry.
+    Rollback {
+        #[arg(short, long)]
+        yes: bool,
+        /// Reboot right away.
+        #[arg(long)]
+        reboot: bool,
     },
 }
 
@@ -645,6 +684,41 @@ async fn run(cli: &Cli, command: &Command) -> anyhow::Result<exit::ExitCode> {
                 snapshots,
                 include_secrets,
             } => cmd_sys::backup(cli.json, &mut c, to, *snapshots, *include_secrets).await?,
+            SysCmd::Update { status: true, .. } => cmd_update::status(cli.json, &mut c).await?,
+            SysCmd::Update {
+                flake,
+                system,
+                stop,
+                wait,
+                refuse,
+                timeout,
+                reboot,
+                ..
+            } => {
+                let running = match (stop, wait, refuse) {
+                    (true, _, _) => cmd_update::RunningChoice::Given(RunningWorktrees::Stop),
+                    (_, true, _) => cmd_update::RunningChoice::Given(RunningWorktrees::Wait),
+                    (_, _, true) => cmd_update::RunningChoice::Given(RunningWorktrees::Refuse),
+                    _ => cmd_update::RunningChoice::Ask,
+                };
+                let args = cmd_update::UpdateArgs {
+                    flake: flake.clone(),
+                    system: system.clone(),
+                    running,
+                    timeout_secs: *timeout,
+                    reboot: *reboot,
+                };
+                cmd_update::update(cli.json, &mut c, args).await?
+            }
+            SysCmd::Rollback { yes, reboot } => {
+                if !yes {
+                    confirm(&format!(
+                        "Make the previous system generation the default boot entry{}? [y/N] ",
+                        if *reboot { " and reboot now" } else { "" }
+                    ))?;
+                }
+                cmd_update::rollback(cli.json, &mut c, *reboot).await?
+            }
         },
         Command::Snap(cmd) => match cmd {
             SnapCmd::List { name } => cmd_snap::list(cli.json, &mut c, name).await?,

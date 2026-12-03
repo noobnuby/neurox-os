@@ -47,6 +47,7 @@
         vm-m5 = import ./tests/vm/m5.nix { inherit pkgs self; };
         vm-m6 = import ./tests/vm/m6.nix { inherit pkgs self; };
         vm-m7-ops = import ./tests/vm/m7-ops.nix { inherit pkgs self; };
+        vm-m7-update = import ./tests/vm/m7-update.nix { inherit pkgs self; };
       };
 
       devShells.${system}.default = pkgs.mkShell {
