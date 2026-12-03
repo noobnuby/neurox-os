@@ -47,6 +47,18 @@ pkgs.testers.runNixOSTest {
         server.fail("modprobe dummy")
         server.fail("grep -q '^dummy ' /proc/modules")
 
+    with subtest("kernel lockdown is integrity after boot (ADR 0005, part B)"):
+        server.wait_for_unit("neurox-kernel-lockdown.service")
+        mode = server.succeed("cat /sys/kernel/security/lockdown").strip()
+        assert "[integrity]" in mode, mode
+        # /dev/mem exists, but lockdown refuses it even to root (without
+        # lockdown, STRICT_DEVMEM still lets root read the first megabyte).
+        server.succeed("test -c /dev/mem")
+        server.fail("dd if=/dev/mem of=/dev/null bs=1 count=1")
+        # Lockdown cannot be lowered again.
+        server.fail("echo none > /sys/kernel/security/lockdown")
+        assert "[integrity]" in server.succeed("cat /sys/kernel/security/lockdown")
+
     with subtest("agentd is running and its socket is restricted"):
         server.wait_for_unit("agentd.service")
         server.wait_for_file("/run/agentd/agentd.sock")
