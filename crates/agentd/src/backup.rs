@@ -570,6 +570,7 @@ impl Daemon {
             .clone()
             .unwrap_or_else(|| PathBuf::from(crate::config::DEFAULT_CONFIG_PATH));
         config_files.push((agentd_toml, "config/agentd.toml".to_owned()));
+        let config_files = resolve_system_files(config_files);
         let job = Job {
             to: p.to,
             now: util::now(),
@@ -605,11 +606,39 @@ impl Daemon {
     }
 }
 
+/// agentd's own configuration files, resolved to what they point to: they
+/// are root's system files, and NixOS installs them as links into
+/// /nix/store (`environment.etc`). Files users control (project files) are
+/// never followed; this is only for `config_files`.
+fn resolve_system_files(files: Vec<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
+    files
+        .into_iter()
+        .map(|(path, name)| (std::fs::canonicalize(&path).unwrap_or(path), name))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     type R = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn system_config_links_are_resolved() -> R {
+        let dir = tempfile::tempdir()?;
+        let store = dir.path().join("store-agentd.toml");
+        std::fs::write(&store, "user = \"u\"\n")?;
+        let etc = dir.path().join("agentd.toml");
+        std::os::unix::fs::symlink(&store, &etc)?;
+        let missing = dir.path().join("missing.toml");
+        let out = resolve_system_files(vec![
+            (etc, "config/agentd.toml".into()),
+            (missing.clone(), "config/neurox.toml".into()),
+        ]);
+        assert_eq!(out[0].0, std::fs::canonicalize(&store)?);
+        assert_eq!(out[1].0, missing);
+        Ok(())
+    }
 
     #[test]
     fn stamps() {
