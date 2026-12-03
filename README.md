@@ -48,26 +48,112 @@ screenshots.
 nix build .#iso          # result/iso/neurox-installer-*.iso, about 1.8 GB
 ```
 
-Write it to a USB stick (Rufus in DD mode, balenaEtcher, or
-`dd if=neurox-installer-*.iso of=/dev/sdX bs=4M`) or attach it to a VM.
-The ISO boots with **UEFI only**; turn Secure Boot off.
+The ISO boots with UEFI and with legacy BIOS, from a DVD drive, a VM or a
+USB stick. Secure Boot must be off (signed boot comes after v0.1). Give the
+machine at least 4 GB of memory and a 32 GB disk (the installer only warns
+below 2 GB and 20 GB). Internet is optional: everything to install is on
+the ISO.
 
-After booting, run:
+#### What the installer asks
 
-```sh
-sudo neurox-install
-```
+The boot menu starts **Install Neurox OS** after 5 seconds and the
+installer opens on the screen. Every screen has a default, so Enter alone
+goes through; the arrow keys change a choice.
 
-It asks for the disk (you type its name to confirm erasing it), SSH keys
-(paste them or give a GitHub user name), the default agent and its API key,
-then installs offline from the ISO: GPT with an EFI partition and a btrfs
-partition (`@root`, `@nix`, `@home`, `@var-lib-neurox`). Unattended:
+1. Language: English or 한국어.
+2. System check: boot mode, memory, disk and network. Shortfalls are only
+   warnings.
+3. Network: DHCP with the address shown, or a static address.
+4. Remote install (optional): continue from another computer with
+   `ssh install@<address>` and the one-time password shown on the screen.
+   Use it to paste SSH keys and tokens where the console has no clipboard
+   (the Proxmox console, a remote KVM). It exists only until the reboot.
+5. Disk: model, size, existing partitions and systems. The whole disk is
+   used: GPT with a boot partition and a btrfs partition holding `@root`,
+   `@nix`, `@home` and `@var-lib-neurox`.
+6. User name (default `neurox`). There is no password; you log in with an
+   SSH key.
+7. SSH keys, at least one: import them from a GitHub user (the
+   fingerprints are shown to confirm) or paste a public key.
+8. Default agent (Claude Code, Codex or a shell) and its credential, now or
+   later. For a Claude subscription, run `claude setup-token` on a computer
+   with a browser and paste the token.
+9. Host name and time zone (default Asia/Seoul).
+10. Summary. **Install** asks once more ("All data on /dev/sda will be
+    erased") with Yes / No.
+11. Progress. If a step fails, the screen says which one and offers to
+    retry, show the log or save it to a USB stick.
+12. Done. **Reboot now** boots the installed disk next and ejects the
+    medium; you do not have to remove it by hand.
+
+The other consoles of the installer: `Ctrl+Alt+F2` is a shell (user
+`nixos`, `sudo` without a password), `Ctrl+Alt+F3` shows the installation
+log, `Ctrl+Alt+F1` goes back to the installer. Korean needs a graphical
+console; without one the installer runs in English. If the first console
+stays black, add `neurox.basic_console` to the boot entry (`Tab` in the
+BIOS menu, `e` in the UEFI menu), or press `Ctrl+Alt+F2` and run
+`sudo neurox-installer`.
+
+After the reboot the console of the installed system shows its address,
+the command to connect (for example `ssh neurox@192.168.0.23`) and the SSH
+host key fingerprints to compare at the first connection. Connect and
+start with `neurox wt create`.
+
+#### Proxmox VE
+
+1. Upload the ISO: *your node → local → ISO Images → Upload*.
+2. *Create VM*:
+   - **OS**: the ISO; guest OS type *Linux*.
+   - **System**: machine **q35**. BIOS **SeaBIOS** (the default) or
+     **OVMF (UEFI)**; with OVMF, add the EFI disk and turn **Pre-Enroll
+     keys** off (it turns Secure Boot on). SCSI controller **VirtIO SCSI
+     single**. Tick **Qemu Agent**: Neurox runs the guest agent, so the VM's
+     *Summary* shows its address and *Shutdown* works.
+   - **Disks**: 32 GB or more, with **Discard** on (btrfs then returns
+     freed space to thin storage).
+   - **CPU**: type **host**, 2 cores or more.
+   - **Memory**: 4096 MB or more.
+   - **Network**: VirtIO on your bridge (`vmbr0`).
+3. Start the VM and open its *Console*. The console cannot paste, so
+   import the SSH keys from GitHub or turn on the remote install (screen 4)
+   to paste keys and tokens from your computer.
+
+#### VirtualBox
+
+1. *New*: type *Linux*, version *Other Linux (64-bit)*, 4096 MB memory,
+   2 CPUs or more, a 32 GB disk.
+2. *Settings → System*: **Enable EFI** on or off; both work.
+3. *Settings → Storage*: put the ISO in the optical drive.
+4. *Settings → Network*: a **Bridged Adapter** puts the machine on your
+   network. With NAT, add a port forwarding rule from host port 2222 to
+   guest port 22 and connect with `ssh -p 2222 neurox@localhost`.
+
+#### USB stick (a physical machine)
+
+Write the ISO as a disk image, not as files:
+
+- Windows: **Rufus**, and choose **DD Image mode** when it asks.
+- Windows, macOS or Linux: **balenaEtcher**.
+- Linux or macOS: `sudo dd if=neurox-installer-*.iso of=/dev/sdX bs=4M status=progress conv=fsync`
+  (`/dev/sdX` is the whole stick, not a partition).
+
+Boot it from the firmware's boot menu (often `F12`, `F11` or `Esc`) with
+Secure Boot off.
+
+#### Installing without questions
+
+<!-- TODO(coordinator): replace this paragraph with the autoinstall medium
+format (file name, volume label, how the disk is chosen) once the install
+engine defines it. -->
+Autoinstall: a `neurox.toml` on a second USB stick or a `cidata` volume
+makes the ISO install without asking anything, like Ubuntu's autoinstall
+(for the format of the medium, see
+[ADR 0013](docs/decisions/0013-installer-ux.md)). In a shell of the
+installer, the plain command does the same:
 
 ```sh
 sudo neurox-install --config neurox.toml --disk /dev/sda --api-key-file key.txt --yes
 ```
-
-After the reboot, `ssh you@host` and start with `neurox wt create`.
 
 ### Cloud or VM image
 
