@@ -1,0 +1,29 @@
+[package]
+name = "neurox-installer-tui"
+description = "Neurox OS installer screens (ADR 0013): language, system check, network, remote install, disk, user, SSH keys, agent, host, summary, progress"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "neurox-installer"
+path = "src/main.rs"
+
+[dependencies]
+neurox-core.workspace = true
+neurox-provision.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+zeroize.workspace = true
+
+[lints]
+workspace = true
