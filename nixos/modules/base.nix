@@ -5,7 +5,7 @@ let
   cfg = config.neurox;
 in
 {
-  imports = [ ./update.nix ];
+  imports = [ ./update.nix ./branding.nix ];
 
   options.neurox = {
     user = lib.mkOption {
