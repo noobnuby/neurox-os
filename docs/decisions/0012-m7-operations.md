@@ -108,3 +108,63 @@
 
 - `sys.update`, `sys.update_status`, `sys.rollback`, `sys.gc`,
   `sys.backup`; `WtStatus::Queued`; `GpuInfo` in `sys.status`.
+
+## Decisions in implementation (part B)
+
+- **One apply path.** Neither the installer nor `neurox-image` feeds
+  `neurox.toml` into Nix evaluation (pure evaluation cannot read a runtime
+  file). The installer writes it to `/etc/neurox/neurox.toml` on the target;
+  `neurox-image create` bakes it into the image at the same path; first boot
+  applies it in both cases, and for cloud-init sources it also saves the
+  applied file there. **Differs from above**: the installed configuration does
+  not "read" `/etc/nixos/neurox.toml`, and baked images do have a first-boot
+  step.
+- **Binaries.** `neurox-firstboot`, `neurox-install` and `neurox-image` live
+  in a new crate `crates/provision` (shared code: user-data parsing, metadata
+  client, authorized_keys merging, disk listing). First boot is not an
+  `agentd` subcommand: it runs as its own unit, creates users and talks to
+  agentd as a client, which keeps the root daemon's surface unchanged.
+- **Sources** (first match): `/boot/neurox.toml`, `/etc/neurox/neurox.toml`,
+  a file system labelled `cidata`/`CIDATA` (`user-data`), then
+  `http://169.254.169.254/latest/user-data` (IMDSv2 token first, then v1;
+  2 s timeouts, 3 tries; plain HTTP in std). `#cloud-config` and other
+  cloud-init formats are logged and ignored. No source: nothing is applied
+  and first boot tries again at the next boot.
+- **agentd settings** go into `/var/lib/neurox/agentd.local.toml` (type
+  `AgentdLocalConfig` in neurox-core), which agentd layers over
+  `/etc/neurox/agentd.toml` (`--local-config`): `user` and `network.default`
+  replace, `[network] allow` **adds** to the system allow list,
+  `[resources] memory` is the per-worktree `MemoryMax`, `cpus = N` becomes
+  `cpu_quota = "N00%"` per worktree (**스펙 공백**: `[resources]` is read as
+  per-worktree limits, not the VM size). First boot restarts agentd only when
+  the file changed, then sets `agent.default` through `config.set`.
+- **User.** The `[user] name` account (default `neurox.user`) is created at
+  runtime with `useradd` (groups: the agentd group and `wheel`; password `*`:
+  no password login, but not "locked" for sshd). `users.mutableUsers` must
+  stay true (asserted). Keys are merged into `~/.ssh/authorized_keys`
+  (idempotent); GitHub keys are fetched with curl over HTTPS at install time
+  and again at first boot. Key options (`from=…`) in `ssh_keys` are refused.
+- **Host name.** With first boot on, `networking.hostName` is forced to `""`
+  so `hostnamectl` can write `/etc/hostname`; the default is `neurox`.
+- **Secret detection** checks key names everywhere except the schema key
+  `user.ssh_keys`, and values anywhere (`sk-`, `ghp_`, `github_pat_`, `xox`
+  prefixes; `-----BEGIN` anywhere). Security-key SSH public keys
+  (`sk-ssh-ed25519@openssh.com …`) in `ssh_keys` are exempt. Errors name the
+  key and line, never the value; syntax errors show only the parser message,
+  not the source line.
+- **Credential import.** agentd imports `/var/lib/neurox/import/<agent>.key`
+  on start only if it is a regular file owned by agentd's user, with no group
+  or other permissions, for an agent that needs a login; otherwise the file
+  stays and a warning is logged. An already stored credential wins; the file
+  is overwritten and removed either way.
+- **Login hint.** The first interactive SSH shell of an agentd-group user
+  prints `neurox agent login <agent>` once if the default agent has no
+  credential (marker `~/.cache/neurox/login-hint`).
+- **qcow2** is built with systemd-repart (`nixos/modules/image.nix`): nixpkgs
+  `make-disk-image` only formats ext4 partitions; repart creates the btrfs
+  subvolumes directly. Same layout as the installer. The store is registered
+  and the system profile created at first boot; partition and file system
+  grow at boot; the ESP has a Type #1 entry that the first
+  `switch-to-configuration boot` replaces. EFI variables are not touched.
+- **ISO**: UEFI only (systemd-boot). Partitioning uses `sgdisk`; interactive
+  installs require typing the disk name.
