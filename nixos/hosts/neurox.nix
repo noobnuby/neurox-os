@@ -1,23 +1,36 @@
-# Default server image: btrfs root on the disk labelled `neurox`.
-# The installer (M7) creates this layout; `vmVariant` is used by build-vm.
-{ ... }:
+# Default server system: the target of the installer ISO and the base of the
+# cloud image. Disk layout (ADR 0012, created by neurox-install or the image
+# build): GPT with `BOOT` (ESP, vfat) and `neurox` (btrfs) holding the
+# subvolumes @root, @nix, @home and @var-lib-neurox, all mounted by label.
+# `vmVariant` (build-vm) uses a single btrfs disk instead.
+{ lib, ... }:
 
-{
-  imports = [ ../modules/base.nix ];
-
-  networking.hostName = "neurox";
-
-  boot.loader.systemd-boot.enable = true;
-  boot.loader.efi.canTouchEfiVariables = true;
-
-  fileSystems."/" = {
+let
+  btrfs = subvol: {
     device = "/dev/disk/by-label/neurox";
     fsType = "btrfs";
-    options = [ "subvol=@root" "compress=zstd" "noatime" ];
+    options = [ "subvol=${subvol}" "compress=zstd" "noatime" ];
   };
+in
+{
+  imports = [ ../modules/base.nix ../modules/firstboot.nix ];
+
+  # neurox.toml is applied at first boot (user, SSH keys, host name, …).
+  neurox.firstboot.enable = true;
+  # Used where first boot is off (build-vm); first boot sets it at runtime.
+  networking.hostName = lib.mkDefault "neurox";
+
+  boot.loader.systemd-boot.enable = true;
+  boot.loader.efi.canTouchEfiVariables = lib.mkDefault true;
+
+  fileSystems."/" = btrfs "@root";
+  fileSystems."/nix" = btrfs "@nix" // { neededForBoot = true; };
+  fileSystems."/home" = btrfs "@home";
+  fileSystems."/var/lib/neurox" = btrfs "@var-lib-neurox";
   fileSystems."/boot" = {
     device = "/dev/disk/by-label/BOOT";
     fsType = "vfat";
+    options = [ "umask=0077" ];
   };
 
   # `nix build .#vm && ./result/bin/run-neurox-vm`, then
@@ -28,5 +41,7 @@
     virtualisation.forwardPorts = [
       { from = "host"; host.port = 2222; guest.port = 22; }
     ];
+    # build-vm has no neurox.toml source; keep the old fixed host name.
+    neurox.firstboot.enable = lib.mkForce false;
   };
 }

@@ -705,13 +705,17 @@ impl Collector {
             "--format=csv,noheader,nounits",
         ]);
         match run_with_timeout(cmd, GPU_TIMEOUT) {
+            // nvidia-smi lists GPUs in index order.
             Some(out) => parse::nvidia_smi(&out)
                 .into_iter()
-                .map(|g| GpuStatus {
+                .enumerate()
+                .map(|(i, g)| GpuStatus {
                     name: g.name,
                     memory_used_bytes: g.memory_used_bytes,
                     memory_total_bytes: g.memory_total_bytes,
                     utilization_percent: g.utilization_percent,
+                    index: u32::try_from(i).ok(),
+                    worktree: None,
                 })
                 .collect(),
             None => Vec::new(),

@@ -11,6 +11,7 @@ pub mod names;
 pub mod paths;
 pub mod rpc;
 pub mod stream;
+pub mod system_config;
 
 /// Version of the Neurox software, shared by all crates in the workspace.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -22,4 +23,5 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// 5: project init and dependencies (M4).
 /// 6: MCP gateway, skills, agent tools for the built-in MCP server (M5).
 /// 7: virtual display and screen (M6).
-pub const API_VERSION: u32 = 7;
+/// 8: updates, rollback, gc, backup; the `queued` status (M7).
+pub const API_VERSION: u32 = 8;

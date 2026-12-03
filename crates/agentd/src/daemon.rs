@@ -79,6 +79,8 @@ pub struct Daemon {
     pub gateway: crate::gateway::Gateway,
     /// Virtual displays of live worktrees (ADR 0010).
     pub(crate) displays: crate::screen::Displays,
+    /// GPU assignments and queue (ADR 0012).
+    pub(crate) gpus: crate::gpu::Gpus,
 }
 
 /// Result of running an external command.
@@ -111,6 +113,7 @@ impl Daemon {
                 crate::gateway::sandbox::SandboxLauncher::new(&cfg, &exe, human.uid, human.gid),
             )),
             displays: crate::screen::Displays::new(&cfg),
+            gpus: crate::gpu::Gpus::new(&cfg),
             cfg,
             db: Mutex::new(db),
             human,
@@ -344,6 +347,21 @@ impl Daemon {
                 return Err(e);
             }
         }
+        // `[resources] gpu = true`: a free GPU, or the queue (ADR 0012).
+        match self.gpu_admit(&record, false).await {
+            Ok(crate::gpu::Admission::Queued) => return self.mark_queued(&name),
+            Ok(_) => {}
+            Err(e) => {
+                let change = StatusChange {
+                    error: Some(e.message.clone()),
+                    ..Default::default()
+                };
+                let _ = self
+                    .db()?
+                    .transition(&name, WtStatus::Failed, util::now(), change);
+                return Err(e);
+            }
+        }
         match self.start_agent(&record, false).await {
             Ok(()) => {
                 let change = StatusChange {
@@ -363,6 +381,7 @@ impl Daemon {
                 let _ = self
                     .db()?
                     .transition(&name, WtStatus::Failed, util::now(), change);
+                self.gpus.release(&name);
                 Err(e)
             }
         }
@@ -513,6 +532,7 @@ impl Daemon {
             proxy_dir: self.cfg.wt_proxy_dir(&id),
             agent_dir: self.cfg.wt_agent_dir(&id),
             profile: self.profile_for(rec),
+            gpu: self.gpus.assigned(&rec.info.name),
             exe: self.exe.clone(),
             command,
             id,
@@ -529,6 +549,13 @@ impl Daemon {
         let home = self.wt_dir(&rec.info.name).join("home");
         let mut env = sandbox::base_env(rec.info.name.as_str(), &home, &self.exe);
         env.extend(adapter.env());
+        if let Some(gpu) = self.gpus.assigned(&rec.info.name) {
+            // Only the assigned device node exists inside, so CUDA sees one
+            // GPU; this keeps tools that index devices consistent.
+            env.push(("CUDA_VISIBLE_DEVICES".into(), gpu.to_string()));
+            // nvidia-smi numbers GPUs by PCI bus; make CUDA do the same.
+            env.push(("CUDA_DEVICE_ORDER".into(), "PCI_BUS_ID".into()));
+        }
         if let Some(credential) = self
             .secrets
             .load(&rec.info.agent)
@@ -693,7 +720,7 @@ impl Daemon {
         }
     }
 
-    async fn agent_exited(&self, name: &WtName, code: Option<i32>) {
+    async fn agent_exited(self: &Arc<Self>, name: &WtName, code: Option<i32>) {
         // Give the shim a moment to write exit.json if the socket broke first.
         let code = match code {
             Some(code) => Some(code),
@@ -764,7 +791,11 @@ impl Daemon {
         }
         self.gateway.stop_worktree(name);
         self.displays.clear(name);
+        self.gpus.release(name);
         tracing::info!(%name, ?code, %status, "agent finished");
+        if status == WtStatus::Done {
+            self.auto_push(name);
+        }
     }
 
     /// Runs `[verify]` in a fresh sandbox after the agent exited with 0.
@@ -843,6 +874,14 @@ impl Daemon {
     pub async fn stop(self: &Arc<Self>, name: &WtName) -> Result<WtInfo, RpcError> {
         let _guard = self.lifecycle.lock().await;
         let rec = self.db()?.get(name)?;
+        if rec.info.status == WtStatus::Queued {
+            // Leaves the GPU queue; `wt resume` queues it again.
+            self.gpus.dequeue(name)?;
+            return Ok(self
+                .db()?
+                .transition(name, WtStatus::Paused, util::now(), StatusChange::default())?
+                .info);
+        }
         if !rec.info.status.is_live() {
             return Err(api_err(
                 error_code::INVALID_STATE,
@@ -855,6 +894,7 @@ impl Daemon {
             .info;
         self.stop_tasks(name);
         let _ = self.systemctl(&["stop", &name.unit()]).await;
+        self.gpus.release(name);
         Ok(info)
     }
 
@@ -865,6 +905,12 @@ impl Daemon {
 
     pub(crate) async fn resume_locked(self: &Arc<Self>, name: &WtName) -> Result<WtInfo, RpcError> {
         let rec = self.db()?.get(name)?;
+        if rec.info.status == WtStatus::Queued {
+            return Err(api_err(
+                error_code::INVALID_STATE,
+                format!("{name} is queued for a GPU and starts when one is free"),
+            ));
+        }
         if !rec.info.status.can_become(WtStatus::Running) || rec.info.status == WtStatus::Creating {
             return Err(api_err(
                 error_code::INVALID_STATE,
@@ -880,7 +926,13 @@ impl Daemon {
                 rec.info.path.display()
             )));
         }
-        self.start_agent(&rec, true).await?;
+        if self.gpu_admit(&rec, true).await? == crate::gpu::Admission::Queued {
+            return self.mark_queued(name);
+        }
+        if let Err(e) = self.start_agent(&rec, true).await {
+            self.gpus.release(name);
+            return Err(e);
+        }
         let change = StatusChange {
             boot_id: Some(self.boot_id.clone()),
             ..Default::default()
@@ -947,6 +999,8 @@ impl Daemon {
             tracing::warn!(%name, error = %e.message, "forgetting snapshot rows");
         }
         self.db()?.delete(name, util::now())?;
+        let _ = self.gpus.dequeue(name);
+        self.gpus.release(name);
         Ok(())
     }
 

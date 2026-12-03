@@ -7,10 +7,10 @@ works in its own isolated **worktree** and uses the computer through
 structured interfaces (APIs, CLIs, accessibility trees) instead of
 screenshots.
 
-> **Status: v0.1, in development.** Milestones M0–M6 are implemented and
-> pass their NixOS VM acceptance tests. M7 (installer, A/B updates,
-> operations) is not done yet, so there is no installer image: try it as a
-> VM or as a NixOS module. Expect breaking changes.
+> **Status: v0.1, in development.** Milestones M0–M7 are implemented and
+> pass their NixOS VM acceptance tests. The installer ISO (`nix build .#iso`)
+> and cloud image (`nix build .#qcow2`) are defined in the flake but have
+> not been built and tried yet. Expect breaking changes.
 
 ## Why
 
@@ -168,7 +168,7 @@ policy) are called out for human review.
 - [x] M4 Project dependencies (`project.toml`, Nix backend)
 - [x] M5 MCP and skills, Codex adapter
 - [x] M6 Structured UI (display, browser, AT-SPI, screen)
-- [ ] M7 Installer, cloud-init, `neurox-image`, A/B updates, `sys gc/backup/update/rollback`, GPU queue
+- [x] M7 Installer, cloud-init, `neurox-image`, A/B updates, `sys gc/backup/update/rollback`, GPU queue
 
 ## License
 

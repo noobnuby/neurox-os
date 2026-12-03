@@ -21,6 +21,10 @@ struct Args {
     /// Configuration file.
     #[arg(long, default_value = agentd::config::DEFAULT_CONFIG_PATH)]
     config: PathBuf,
+
+    /// Settings derived from neurox.toml at first boot, layered over --config.
+    #[arg(long, default_value = agentd::config::DEFAULT_LOCAL_CONFIG_PATH)]
+    local_config: PathBuf,
 }
 
 #[derive(Debug, Subcommand)]
@@ -51,6 +55,18 @@ enum Cmd {
     /// Internal: skill files, run as the human user (JSON on stdin/stdout).
     #[command(hide = true)]
     Skills,
+    /// Boot health check after an update (neurox-boot-check.service, ADR 0012).
+    BootCheck {
+        /// agentd's state directory (holds `update/pending.json`).
+        #[arg(long, default_value = "/var/lib/neurox")]
+        state_dir: PathBuf,
+        /// Seconds agentd and the required units get to come up.
+        #[arg(long, default_value_t = 300)]
+        timeout: u64,
+        /// A unit that must be active (repeatable), e.g. sshd.service.
+        #[arg(long = "require-unit")]
+        units: Vec<String>,
+    },
     /// Internal: applies Landlock and seccomp, then execs the agent.
     #[command(hide = true)]
     SandboxExec {
@@ -119,13 +135,24 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Some(Cmd::BootCheck {
+            state_dir,
+            timeout,
+            units,
+        }) => {
+            init_tracing();
+            report(runtime().and_then(|rt| rt.block_on(boot_check(state_dir, timeout, units))))
+        }
         Some(Cmd::Shim { spec }) => {
             init_tracing();
             report(runtime().and_then(|rt| rt.block_on(agentd::shim::run(&spec))))
         }
         Some(Cmd::Serve) | None => {
             init_tracing();
-            report(runtime().and_then(|rt| rt.block_on(serve(args.socket, args.config))))
+            report(
+                runtime()
+                    .and_then(|rt| rt.block_on(serve(args.socket, args.config, args.local_config))),
+            )
         }
     }
 }
@@ -140,9 +167,17 @@ fn report(result: anyhow::Result<()>) -> ExitCode {
     }
 }
 
-async fn serve(socket: PathBuf, config: PathBuf) -> anyhow::Result<()> {
-    let cfg = agentd::config::Config::load(&config)?;
+async fn serve(socket: PathBuf, config: PathBuf, local_config: PathBuf) -> anyhow::Result<()> {
+    let cfg = agentd::config::Config::load_layered(&config, &local_config)?;
     let human = agentd::util::HumanUser::lookup(&cfg.user)?;
+    // Credentials the installer left behind (ADR 0012).
+    let import = agentd::secrets::SecretStore::new(&cfg.secrets_dir())
+        .import_credentials(&cfg.state_dir.join("import"), |agent| {
+            neurox_adapters::get(agent).is_some_and(|a| a.needs_login())
+        });
+    if let Err(e) = import {
+        tracing::error!(error = %e, "importing installer credentials failed");
+    }
     let exe = std::env::current_exe().context("locating agentd executable")?;
     std::fs::create_dir_all(&cfg.state_dir)?;
     let db = agentd::db::Db::open(&cfg.db_path())?;
@@ -152,8 +187,29 @@ async fn serve(socket: PathBuf, config: PathBuf) -> anyhow::Result<()> {
         tracing::error!(error = %e.message, "recovery incomplete");
     }
     daemon.start_background();
+    daemon.start_update_watch();
     agentd::listener::run(&socket, daemon, shutdown_signal()).await?;
     Ok(())
+}
+
+async fn boot_check(state_dir: PathBuf, timeout: u64, units: Vec<String>) -> anyhow::Result<()> {
+    use agentd::update::check::{BootCheck, Outcome};
+    let exe = std::env::current_exe().context("locating agentd executable")?;
+    let check = BootCheck {
+        runner: Arc::new(agentd::deps::SystemRunner),
+        paths: agentd::update::system::SystemPaths::new(&state_dir),
+        neurox: exe.with_file_name("neurox"),
+        units,
+        timeout: std::time::Duration::from_secs(timeout),
+        poll: std::time::Duration::from_secs(2),
+        boot_id: agentd::util::boot_id(),
+    };
+    match check.check().await {
+        Outcome::Failed { entry, message } => {
+            anyhow::bail!("boot check of {entry} failed: {message}; rebooting")
+        }
+        _ => Ok(()),
+    }
 }
 
 async fn shutdown_signal() {

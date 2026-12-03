@@ -28,7 +28,7 @@ pkgs.testers.runNixOSTest {
     import json
 
     VERSION = "${version}"
-    API_VERSION = 7
+    API_VERSION = 8
 
     def version_report(machine, user):
         return json.loads(machine.succeed(f"runuser -u {user} -- neurox --version --json"))
@@ -46,6 +46,25 @@ pkgs.testers.runNixOSTest {
         # Not loaded at boot in this VM; loading it now must be refused.
         server.fail("modprobe dummy")
         server.fail("grep -q '^dummy ' /proc/modules")
+
+    with subtest("kernel lockdown is integrity after boot (ADR 0005, part B)"):
+        server.wait_for_unit("neurox-kernel-lockdown.service")
+        mode = server.succeed("cat /sys/kernel/security/lockdown").strip()
+        assert "[integrity]" in mode, mode
+        # /dev/mem exists, but lockdown refuses it even to root (without
+        # lockdown, STRICT_DEVMEM still lets root read the first megabyte).
+        server.succeed("test -c /dev/mem")
+        server.fail("dd if=/dev/mem of=/dev/null bs=1 count=1")
+        # Lockdown cannot be lowered again.
+        server.fail("echo none > /sys/kernel/security/lockdown")
+        assert "[integrity]" in server.succeed("cat /sys/kernel/security/lockdown")
+
+    with subtest("the OS is named Neurox OS and fastfetch uses its logo"):
+        server.succeed("grep -qx 'NAME=\"Neurox OS\"' /etc/os-release")
+        server.succeed("grep -q '●───────●───────●───────●' /etc/neurox/logo.txt")
+        server.succeed("grep -q /etc/neurox/logo.txt /etc/xdg/fastfetch/config.jsonc")
+        out = server.succeed("runuser -u neurox -- fastfetch --pipe --logo none --structure OS 2>&1")
+        assert "Neurox OS" in out, out
 
     with subtest("agentd is running and its socket is restricted"):
         server.wait_for_unit("agentd.service")
