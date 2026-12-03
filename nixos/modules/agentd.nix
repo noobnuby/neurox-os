@@ -25,6 +25,8 @@ let
       tasks = cfg.resources.tasks;
       cpu_quota = cfg.resources.cpuQuota;
     };
+    # A/B updates (ADR 0012), set from `neurox.update` (update.nix).
+    update = cfg.update;
   };
 in
 {
@@ -110,6 +112,12 @@ in
         Host names worktrees may reach through the proxy: exact names or
         `*.suffix`. Everything else is refused (the `ask` flow is M3).
       '';
+    };
+
+    update = lib.mkOption {
+      type = toml.type;
+      default = { };
+      description = "`[update]` of agentd.toml (A/B updates); set by `neurox.update`.";
     };
 
     resources = {
