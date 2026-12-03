@@ -5,7 +5,7 @@ let
   cfg = config.neurox;
 in
 {
-  imports = [ ./update.nix ];
+  imports = [ ./update.nix ./branding.nix ];
 
   options.neurox = {
     user = lib.mkOption {
@@ -83,6 +83,16 @@ in
           MODULE_SIG = lib.mkForce yes;
           MODULE_SIG_FORCE = no;
           MODULE_SIG_ALL = no;
+          # No debug info: the build tree shrinks from about 20 GB to a few.
+          # BTF is only needed by eBPF tooling, which is stage 2 (spec §5).
+          DEBUG_INFO = lib.mkForce (option no);
+          DEBUG_INFO_NONE = yes;
+          # Need BTF; unavailable without debug info.
+          NET_SCH_BPF = lib.mkForce (option no);
+          SCHED_CLASS_EXT = lib.mkForce (option no);
+          DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT = lib.mkForce (option no);
+          DEBUG_INFO_BTF = lib.mkForce (option no);
+          MODULE_ALLOW_BTF_MISMATCH = lib.mkForce (option no);
         };
       }
     ];
