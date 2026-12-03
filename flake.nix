@@ -8,6 +8,16 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       neurox = pkgs.callPackage ./nix/package.nix { };
+      # The cloud / VM image, optionally with a neurox.toml baked in.
+      imageSystem = neuroxToml: nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          self.nixosModules.default
+          ./nixos/hosts/neurox.nix
+          ./nixos/modules/image.nix
+          { neurox.image.neuroxToml = neuroxToml; }
+        ];
+      };
     in
     {
       packages.${system} = {
@@ -15,13 +25,23 @@
         inherit neurox;
         # Bootable QEMU VM with a btrfs root: `nix build .#vm`.
         vm = self.nixosConfigurations.neurox.config.system.build.vm;
+        # Generic cloud / VM image; first boot reads neurox.toml from
+        # cloud-init user data (ADR 0012): `nix build .#qcow2`.
+        qcow2 = self.lib.mkImage { };
+        # Installer ISO with the system closure for offline installs.
+        iso = self.nixosConfigurations.neurox-installer.config.system.build.isoImage;
       };
+
+      # `neurox-image create` builds `lib.mkImage { config = ./neurox.toml; }`.
+      lib.mkImage = { config ? null }:
+        (imageSystem config).config.system.build.qcow2;
 
       # Everything a Neurox system needs; the package defaults to this flake's.
       nixosModules.default = { pkgs, lib, ... }: {
         imports = [
           ./nixos/modules/agentd.nix
           ./nixos/modules/base.nix
+          ./nixos/modules/firstboot.nix
         ];
         services.agentd.package =
           lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.default;
@@ -32,6 +52,19 @@
         modules = [
           self.nixosModules.default
           ./nixos/hosts/neurox.nix
+        ];
+      };
+
+      nixosConfigurations.neurox-image = imageSystem null;
+
+      nixosConfigurations.neurox-installer = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          ./nixos/modules/installer-iso.nix
+          {
+            neurox.installer.system = self.nixosConfigurations.neurox.config.system.build.toplevel;
+            neurox.installer.package = neurox;
+          }
         ];
       };
 
@@ -48,6 +81,7 @@
         vm-m6 = import ./tests/vm/m6.nix { inherit pkgs self; };
         vm-m7-ops = import ./tests/vm/m7-ops.nix { inherit pkgs self; };
         vm-m7-update = import ./tests/vm/m7-update.nix { inherit pkgs self; };
+        vm-m7-firstboot = import ./tests/vm/m7-firstboot.nix { inherit pkgs self; };
       };
 
       devShells.${system}.default = pkgs.mkShell {

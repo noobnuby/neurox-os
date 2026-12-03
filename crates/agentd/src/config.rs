@@ -4,9 +4,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use neurox_core::system_config::AgentdLocalConfig;
 use serde::Deserialize;
 
 pub const DEFAULT_CONFIG_PATH: &str = "/etc/neurox/agentd.toml";
+/// Settings first boot derived from `neurox.toml` (ADR 0012), layered over
+/// [`DEFAULT_CONFIG_PATH`].
+pub const DEFAULT_LOCAL_CONFIG_PATH: &str = neurox_core::system_config::AGENTD_LOCAL_CONFIG_PATH;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -228,6 +232,8 @@ pub enum ConfigError {
         path: PathBuf,
         source: toml::de::Error,
     },
+    #[error("{path}: {message}")]
+    Invalid { path: PathBuf, message: String },
 }
 
 impl Config {
@@ -249,6 +255,73 @@ impl Config {
                 source,
             }),
         }
+    }
+
+    /// Loads `path`, then layers the local settings file over it (a missing
+    /// file means none).
+    pub fn load_layered(path: &Path, local: &Path) -> Result<Self, ConfigError> {
+        let mut config = Self::load(path)?;
+        let text = match std::fs::read_to_string(local) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(config),
+            Err(source) => {
+                return Err(ConfigError::Read {
+                    path: local.to_path_buf(),
+                    source,
+                })
+            }
+        };
+        let layer: AgentdLocalConfig =
+            toml::from_str(&text).map_err(|source| ConfigError::Parse {
+                path: local.to_path_buf(),
+                source,
+            })?;
+        config
+            .apply_local(layer)
+            .map_err(|message| ConfigError::Invalid {
+                path: local.to_path_buf(),
+                message,
+            })?;
+        Ok(config)
+    }
+
+    /// Applies first-boot settings: `user`, `network.default` and the
+    /// resource limits replace; `network.allow` adds to the list.
+    pub fn apply_local(&mut self, local: AgentdLocalConfig) -> Result<(), String> {
+        use neurox_core::system_config as sc;
+        if let Some(user) = local.user {
+            if !sc::valid_user_name(&user) {
+                return Err("invalid user name".to_owned());
+            }
+            self.user = user;
+        }
+        for host in local.network.allow {
+            if !sc::valid_host_pattern(&host) {
+                return Err(format!("invalid host pattern {host:?} in network.allow"));
+            }
+            if !self.network.allow.contains(&host) {
+                self.network.allow.push(host);
+            }
+        }
+        if let Some(default) = local.network.default {
+            self.network.default = default;
+        }
+        if let Some(memory) = local.resources.memory {
+            if !sc::valid_memory(&memory) {
+                return Err(format!("invalid resources.memory {memory:?}"));
+            }
+            self.resources.memory = memory;
+        }
+        if let Some(quota) = local.resources.cpu_quota {
+            let ok = quota
+                .strip_suffix('%')
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            if !ok {
+                return Err(format!("invalid resources.cpu_quota {quota:?}"));
+            }
+            self.resources.cpu_quota = quota;
+        }
+        Ok(())
     }
 
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
@@ -339,6 +412,45 @@ mod tests {
             Config::parse("skills_dir = \"/opt/skills\"")?.system_skills_dir(exe),
             Path::new("/opt/skills")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn local_settings_layer_over_the_system_file() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let base = dir.path().join("agentd.toml");
+        let local = dir.path().join("agentd.local.toml");
+        std::fs::write(
+            &base,
+            "user = \"neurox\"\n[network]\nallow = [\"github.com\"]\n",
+        )?;
+        // No local file: the system file alone.
+        assert_eq!(Config::load_layered(&base, &local)?.user, "neurox");
+
+        std::fs::write(
+            &local,
+            "user = \"me\"\n[network]\nallow = [\"example.com\", \"github.com\"]\n\
+             default = \"deny\"\n[resources]\nmemory = \"2G\"\ncpu_quota = \"300%\"\n",
+        )?;
+        let config = Config::load_layered(&base, &local)?;
+        assert_eq!(config.user, "me");
+        assert_eq!(config.network.allow, vec!["github.com", "example.com"]);
+        assert_eq!(config.network.default, neurox_core::api::Decision::Deny);
+        assert_eq!(config.resources.memory, "2G");
+        assert_eq!(config.resources.cpu_quota, "300%");
+        assert_eq!(config.resources.tasks, 4096);
+
+        std::fs::write(&local, "[resources]\ncpu_quota = \"lots\"\n")?;
+        assert!(matches!(
+            Config::load_layered(&base, &local),
+            Err(ConfigError::Invalid { .. })
+        ));
+        // Only the first-boot keys are accepted here.
+        std::fs::write(&local, "state_dir = \"/tmp\"\n")?;
+        assert!(matches!(
+            Config::load_layered(&base, &local),
+            Err(ConfigError::Parse { .. })
+        ));
         Ok(())
     }
 
