@@ -76,6 +76,13 @@ in
           SECURITY_LOCKDOWN_LSM = lib.mkForce yes;
           SECURITY_LOCKDOWN_LSM_EARLY = no;
           LOCK_DOWN_KERNEL_FORCE_NONE = yes;
+          # The lockdown LSM selects MODULE_SIG (nixpkgs turns it off for
+          # reproducibility: the build makes a random signing key). Allow it,
+          # but neither sign nor require signatures: modules load at boot,
+          # before lockdown, and the module lock forbids any later ones.
+          MODULE_SIG = lib.mkForce yes;
+          MODULE_SIG_FORCE = no;
+          MODULE_SIG_ALL = no;
         };
       }
     ];
