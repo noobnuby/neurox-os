@@ -43,7 +43,7 @@ in
 pkgs.testers.runNixOSTest {
   name = "neurox-m7-firstboot";
 
-  nodes.server = { ... }: {
+  nodes.server = { lib, ... }: {
     imports = [
       self.nixosModules.default
       ../../nixos/modules/vm-btrfs.nix
@@ -53,7 +53,8 @@ pkgs.testers.runNixOSTest {
     neurox.agents.claude.enable = false;
     neurox.agents.codex.enable = false;
     virtualisation.memorySize = 2048;
-    virtualisation.qemu.drives = [{
+    # After the root disk, which must stay /dev/vda (vm-btrfs.nix).
+    virtualisation.qemu.drives = lib.mkAfter [{
       name = "cidata";
       file = "${cidata}";
       driveExtraOpts = {
