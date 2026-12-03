@@ -3,7 +3,7 @@
 # build): GPT with `BOOT` (ESP, vfat) and `neurox` (btrfs) holding the
 # subvolumes @root, @nix, @home and @var-lib-neurox, all mounted by label.
 # `vmVariant` (build-vm) uses a single btrfs disk instead.
-{ lib, ... }:
+{ lib, modulesPath, ... }:
 
 let
   btrfs = subvol: {
@@ -13,7 +13,16 @@ let
   };
 in
 {
-  imports = [ ../modules/base.nix ../modules/firstboot.nix ];
+  imports = [
+    ../modules/base.nix
+    ../modules/firstboot.nix
+    # The installer copies this prebuilt system as is (offline), so there is
+    # no per-machine hardware-configuration.nix: the initrd carries the
+    # storage drivers of common hardware and hypervisors (VirtIO, SATA, NVMe,
+    # Hyper-V, VMware, …), as the NixOS installer itself does. Without it a
+    # Proxmox VM (VirtIO SCSI) could not find its root disk.
+    "${modulesPath}/profiles/all-hardware.nix"
+  ];
 
   # neurox.toml is applied at first boot (user, SSH keys, host name, …).
   neurox.firstboot.enable = true;
