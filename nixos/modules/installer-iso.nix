@@ -202,19 +202,40 @@ in
     # systemd-shutdown has stopped everything (the live system runs from the
     # medium until then). The install engine names the device in
     # /etc/neurox/eject-at-reboot; without that file nothing happens.
-    systemd.shutdown.neurox-eject = pkgs.writeShellScript "neurox-eject" ''
-      [ "$1" = reboot ] || exit 0
-      [ -r /etc/neurox/eject-at-reboot ] || exit 0
-      read -r dev < /etc/neurox/eject-at-reboot
-      case "$dev" in /dev/sr[0-9]*) ;; *) exit 0 ;; esac
-      # --no-unmount: the medium is still mounted under the root. The SCSI
-      # method also unlocks the drive door that the mount holds.
-      if ${pkgs.util-linux}/bin/eject --no-unmount "$dev" 2>/dev/null \
-         || ${pkgs.util-linux}/bin/eject --no-unmount --scsi "$dev"; then
-        echo "neurox: ejected $dev"
-      fi
-      exit 0
-    '';
+    #
+    # The hook runs in the shutdown ramfs, not the live root: by then the
+    # live /nix/store (on the medium) is gone, so the hook and eject must be
+    # copied into the ramfs, and so must the device name (below).
+    systemd.shutdownRamfs.contents."/etc/systemd/system-shutdown/neurox-eject".source =
+      pkgs.writeShellScript "neurox-eject" ''
+        [ "$1" = reboot ] || exit 0
+        [ -r /etc/neurox/eject-at-reboot ] || exit 0
+        read -r dev < /etc/neurox/eject-at-reboot
+        case "$dev" in /dev/sr[0-9]*) ;; *) exit 0 ;; esac
+        # --no-unmount: the medium may still be mounted under the old root.
+        # The SCSI method also unlocks the drive door that a mount holds.
+        if ${pkgs.util-linux}/bin/eject --no-unmount "$dev" 2>/dev/null \
+           || ${pkgs.util-linux}/bin/eject --no-unmount --scsi "$dev" 2>/dev/null; then
+          echo "neurox: ejected $dev"
+          echo "<2>neurox: ejected $dev" > /dev/kmsg 2>/dev/null || true
+        fi
+        exit 0
+      '';
+    systemd.services.neurox-eject-handoff = {
+      description = "Hand the CD to eject over to the shutdown ramfs";
+      wantedBy = [ "shutdown.target" ];
+      before = [ "shutdown.target" ];
+      after = [ "generate-shutdown-ramfs.service" ];
+      unitConfig = {
+        DefaultDependencies = false;
+        RequiresMountsFor = "/run/initramfs";
+        ConditionPathExists = "/etc/neurox/eject-at-reboot";
+      };
+      serviceConfig.Type = "oneshot";
+      script = ''
+        install -D -m 0644 /etc/neurox/eject-at-reboot /run/initramfs/etc/neurox/eject-at-reboot
+      '';
+    };
 
     # Autoinstall (ADR 0013 "Unattended install"): with a NEUROXCFG medium
     # (or a cidata volume whose user-data starts with #neurox-autoinstall)
