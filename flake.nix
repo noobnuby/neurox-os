@@ -55,6 +55,15 @@
         ];
       };
 
+      # The same system for legacy BIOS machines (GRUB, no A/B updates).
+      nixosConfigurations.neurox-bios = nixpkgs.lib.nixosSystem {
+        inherit system;
+        modules = [
+          self.nixosModules.default
+          ./nixos/hosts/neurox-bios.nix
+        ];
+      };
+
       nixosConfigurations.neurox-image = imageSystem null;
 
       nixosConfigurations.neurox-installer = nixpkgs.lib.nixosSystem {
@@ -63,6 +72,7 @@
           ./nixos/modules/installer-iso.nix
           {
             neurox.installer.system = self.nixosConfigurations.neurox.config.system.build.toplevel;
+            neurox.installer.biosSystem = self.nixosConfigurations.neurox-bios.config.system.build.toplevel;
             neurox.installer.package = neurox;
           }
         ];
@@ -82,6 +92,10 @@
         vm-m7-ops = import ./tests/vm/m7-ops.nix { inherit pkgs self; };
         vm-m7-update = import ./tests/vm/m7-update.nix { inherit pkgs self; };
         vm-m7-firstboot = import ./tests/vm/m7-firstboot.nix { inherit pkgs self; };
+        # ADR 0013 step A: the ISO installs by itself on an empty disk and
+        # the installed system boots; once per firmware.
+        vm-install-uefi = import ./tests/vm/install.nix { inherit pkgs self; firmware = "uefi"; };
+        vm-install-bios = import ./tests/vm/install.nix { inherit pkgs self; firmware = "bios"; };
       };
 
       devShells.${system}.default = pkgs.mkShell {

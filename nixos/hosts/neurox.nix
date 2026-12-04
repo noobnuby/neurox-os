@@ -1,7 +1,9 @@
-# Default server system: the target of the installer ISO and the base of the
-# cloud image. Disk layout (ADR 0012, created by neurox-install or the image
-# build): GPT with `BOOT` (ESP, vfat) and `neurox` (btrfs) holding the
-# subvolumes @root, @nix, @home and @var-lib-neurox, all mounted by label.
+# Default server system: the target of the installer ISO on UEFI machines
+# and the base of the cloud image. Disk layout (ADR 0012, ADR 0013, created
+# by the install engine or the image build): GPT with `BOOT` (ESP, vfat) and
+# `neurox` (btrfs) holding the subvolumes @root, @nix, @home and
+# @var-lib-neurox, all mounted by label; the installer also adds a 1 MiB
+# BIOS boot partition. Legacy BIOS machines get `neurox-bios.nix` (GRUB).
 # `vmVariant` (build-vm) uses a single btrfs disk instead.
 { lib, modulesPath, ... }:
 
@@ -29,8 +31,12 @@ in
   # Used where first boot is off (build-vm); first boot sets it at runtime.
   networking.hostName = lib.mkDefault "neurox";
 
+  # systemd-boot: A/B updates use its one-shot entries (ADR 0012).
   boot.loader.systemd-boot.enable = true;
   boot.loader.efi.canTouchEfiVariables = lib.mkDefault true;
+  # Which firmware this system boots with; the installer refuses to put a
+  # system on a machine started the other way (ADR 0013).
+  environment.etc."neurox/boot-firmware".text = lib.mkDefault "uefi\n";
 
   fileSystems."/" = btrfs "@root";
   fileSystems."/nix" = btrfs "@nix" // { neededForBoot = true; };

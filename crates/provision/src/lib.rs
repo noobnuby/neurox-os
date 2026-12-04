@@ -1,14 +1,17 @@
 //! Installation and first-boot support for Neurox OS (docs/spec.md §13,
 //! docs/decisions/0012 "Installation").
 //!
-//! The binaries (`neurox-firstboot`, `neurox-install`, `neurox-image`) do
-//! the side effects; this library holds the parts that can be tested
-//! without a machine to install: user-data parsing, the metadata HTTP
-//! client, authorized_keys merging, disk listing and the agentd client.
+//! The binaries (`neurox-firstboot`, `neurox-install`, `neurox-image`) are
+//! front ends; this library holds the install engine (`install`, ADR 0013)
+//! that every installer front end uses, autoinstall parsing, user-data
+//! parsing, the metadata HTTP client, authorized_keys merging, disk listing
+//! and the agentd client.
 
 pub mod agentd;
+pub mod autoinstall;
 pub mod disks;
 pub mod http;
+pub mod install;
 pub mod keys;
 pub mod userdata;
 

@@ -1,5 +1,6 @@
-# Builds the Cargo workspace: installs `agentd` and `neurox`, and the system
-# skills at share/neurox/skills/system.
+# Builds the Cargo workspace: installs `agentd`, `neurox`, the installation
+# tools of crates/provision and the installer screens (`neurox-installer`),
+# and the system skills at share/neurox/skills/system.
 { lib, rustPlatform, git }:
 
 let
