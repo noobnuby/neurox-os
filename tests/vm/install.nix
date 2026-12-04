@@ -121,9 +121,9 @@ pkgs.testers.runNixOSTest {
         installer.wait_for_console_text("neurox-autoinstall: rebooting", timeout=60)
         # -no-reboot: the reboot ends QEMU.
         installer.wait_for_shutdown()
-        log = installer.get_console_log()
-        assert "Boot loader done" in log, "no boot loader step in the log"
-        assert "neurox: ejected /dev/sr0" in log, "the ISO was not ejected at the reboot"
+        console_text = installer.get_console_log()
+        assert "Boot loader done" in console_text, "no boot loader step in the log"
+        assert "neurox: ejected /dev/sr0" in console_text, "the ISO was not ejected at the reboot"
 
     with subtest("the installed system boots from the disk and accepts the key"):
         installed = create_machine(start, name="installed")
