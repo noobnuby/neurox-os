@@ -47,26 +47,115 @@ CLI, 접근성 트리)로 컴퓨터를 씁니다.
 nix build .#iso          # result/iso/neurox-installer-*.iso, 약 1.8 GB
 ```
 
-USB에 쓰거나(Rufus의 DD 모드, balenaEtcher, 또는
-`dd if=neurox-installer-*.iso of=/dev/sdX bs=4M`) VM에 연결합니다.
-**UEFI 부팅만** 지원하고, 보안 부팅(Secure Boot)은 꺼야 합니다.
+ISO는 UEFI와 레거시 BIOS 모두로 부팅되고, DVD 드라이브·VM·USB 메모리 어디서나
+씁니다. 보안 부팅(Secure Boot)은 꺼야 합니다(서명된 부팅은 v0.1 이후). 메모리
+4 GB, 디스크 32 GB 이상을 권장합니다(2 GB, 20 GB 미만이면 설치 프로그램이
+경고만 합니다). 설치할 것이 모두 ISO에 들어 있어 인터넷은 없어도 됩니다.
 
-부팅한 뒤 실행합니다.
+#### 설치 프로그램이 묻는 것
 
-```sh
-sudo neurox-install
+부팅 메뉴는 5초 뒤 **Install Neurox OS**로 시작하고, 화면에 설치 프로그램이
+뜹니다. 모든 화면에 기본값이 있어 Enter만 눌러도 진행되고, 화살표 키로 선택을
+바꿉니다.
+
+1. 언어: English 또는 한국어.
+2. 시스템 확인: 부팅 방식, 메모리, 디스크, 네트워크. 부족해도 경고만 합니다.
+3. 네트워크: DHCP(받은 주소를 보여 줌) 또는 고정 주소.
+4. 원격 설치(선택): 다른 컴퓨터에서 `ssh install@<주소>`와 화면에 나온 일회용
+   비밀번호로 이어서 진행합니다. 콘솔에 붙여 넣기가 안 될 때(Proxmox 콘솔,
+   원격 KVM) SSH 키와 토큰을 붙여 넣는 데 씁니다. 재부팅하면 사라집니다.
+5. 디스크: 모델, 크기, 기존 파티션과 운영체제. 디스크 전체를 씁니다. GPT로
+   부팅 파티션과 btrfs 파티션(`@root`, `@nix`, `@home`, `@var-lib-neurox`)을
+   만듭니다.
+6. 사용자 이름(기본 `neurox`). 비밀번호는 없고 SSH 키로만 로그인합니다.
+7. SSH 키, 하나 이상: GitHub 사용자에게서 가져오거나(지문을 보여 주고 확인)
+   공개 키를 붙여 넣습니다.
+8. 기본 에이전트(Claude Code, Codex, 셸)와 인증 정보, 지금 또는 나중에.
+   Claude 구독이라면 브라우저가 있는 컴퓨터에서 `claude setup-token`을 실행해
+   나온 토큰을 붙여 넣습니다.
+9. 호스트 이름과 시간대(기본 Asia/Seoul).
+10. 요약. **설치**를 고르면 "/dev/sda의 모든 데이터가 지워집니다"를 한 번 더
+    묻고, 예 / 아니요로 답합니다.
+11. 진행 상황. 실패하면 어느 단계인지 보여 주고, 다시 시도·로그 보기·로그를
+    USB에 저장을 고를 수 있습니다.
+12. 완료. **지금 재부팅**은 다음 부팅을 설치한 디스크로 정하고 설치 매체를
+    꺼냅니다. 손으로 뺄 필요가 없습니다.
+
+설치 중 다른 콘솔: `Ctrl+Alt+F2`는 셸(사용자 `nixos`, 비밀번호 없이 `sudo`),
+`Ctrl+Alt+F3`은 설치 로그, `Ctrl+Alt+F1`은 설치 프로그램으로 돌아갑니다.
+한국어는 그래픽 콘솔이 있어야 보이고, 없으면 영어로만 진행합니다. 첫 콘솔이
+검은 화면에 머물면 부팅 항목에 `neurox.basic_console`을 덧붙이거나(BIOS 메뉴는
+`Tab`, UEFI 메뉴는 `e`) `Ctrl+Alt+F2`에서 `sudo neurox-installer`를 실행합니다.
+
+재부팅하면 설치된 시스템의 콘솔에 주소, 접속 명령(예: `ssh neurox@192.168.0.23`),
+처음 접속할 때 비교할 SSH 호스트 키 지문이 나옵니다. 접속해서
+`neurox wt create`부터 시작하면 됩니다.
+
+#### Proxmox VE
+
+1. ISO 올리기: *노드 → local → ISO Images → Upload*.
+2. *Create VM*:
+   - **OS**: 올린 ISO, 게스트 OS 종류 *Linux*.
+   - **System**: 머신 **q35**. BIOS는 **SeaBIOS**(기본값)나 **OVMF (UEFI)**
+     둘 다 됩니다. OVMF라면 EFI 디스크를 추가하고 **Pre-Enroll keys**를
+     끕니다(켜면 보안 부팅이 켜집니다). SCSI 컨트롤러 **VirtIO SCSI single**.
+     **Qemu Agent**를 체크합니다. Neurox가 게스트 에이전트를 돌리므로 VM의
+     *Summary*에 주소가 나오고 *Shutdown*이 동작합니다.
+   - **Disks**: 32 GB 이상, **Discard** 켜기(btrfs가 비운 공간을 씬 스토리지에
+     돌려줍니다).
+   - **CPU**: 종류 **host**, 2코어 이상.
+   - **Memory**: 4096 MB 이상.
+   - **Network**: 사용하는 브리지(`vmbr0`)에 VirtIO.
+3. VM을 시작하고 *Console*을 엽니다. 이 콘솔은 붙여 넣기가 안 되므로 SSH 키를
+   GitHub에서 가져오거나, 원격 설치(4번 화면)를 켜고 내 컴퓨터에서 키와 토큰을
+   붙여 넣습니다.
+
+#### VirtualBox
+
+1. *새로 만들기*: 종류 *Linux*, 버전 *Other Linux (64-bit)*, 메모리 4096 MB,
+   CPU 2개 이상, 디스크 32 GB.
+2. *설정 → 시스템*: **EFI 사용**은 켜도 꺼도 됩니다.
+3. *설정 → 저장소*: 광학 드라이브에 ISO를 넣습니다.
+4. *설정 → 네트워크*: **어댑터에 브리지**로 두면 내 네트워크에 바로 붙습니다.
+   NAT라면 호스트 포트 2222를 게스트 포트 22로 넘기는 포트 포워딩 규칙을 만들고
+   `ssh -p 2222 neurox@localhost`로 접속합니다.
+
+#### USB 메모리 (실제 컴퓨터)
+
+ISO를 파일이 아니라 디스크 이미지로 씁니다.
+
+- Windows: **Rufus**, 물어보면 **DD 이미지 모드**를 고릅니다.
+- Windows, macOS, Linux: **balenaEtcher**.
+- Linux, macOS: `sudo dd if=neurox-installer-*.iso of=/dev/sdX bs=4M status=progress conv=fsync`
+  (`/dev/sdX`는 파티션이 아니라 USB 메모리 전체).
+
+보안 부팅을 끄고, 펌웨어의 부팅 메뉴(흔히 `F12`, `F11`, `Esc`)에서 USB로
+부팅합니다.
+
+#### 질문 없이 설치
+
+자동 설치: 파일 시스템 라벨이 `NEUROXCFG`인 두 번째 USB 메모리(또는 디스크)에
+`autoinstall.toml`을 넣어 두면, ISO가 아무것도 묻지 않고 설치한 뒤 재부팅합니다.
+이 파일은 `neurox.toml`에 `[install]` 표를 더한 것입니다.
+
+```toml
+[install]
+disk = "/dev/sda"               # 또는 "auto": 쓸 수 있는 디스크가 하나일 때
+finish = "reboot"               # "reboot"(기본), "poweroff", "none"
+credential_file = "claude.key"  # 선택, 같은 매체에 둔 파일
+
+[user]
+name = "me"
+ssh_keys = ["ssh-ed25519 AAAA... me@laptop"]
 ```
 
-디스크(지울 디스크의 이름을 직접 입력해 확인), SSH 키(붙여 넣거나 GitHub
-아이디로 가져오기), 기본 에이전트와 API 키를 물은 뒤, ISO에서 인터넷 없이
-설치합니다. 디스크는 GPT로 나누어 EFI 파티션과 btrfs 파티션(`@root`, `@nix`,
-`@home`, `@var-lib-neurox`)을 만듭니다. 질문 없이 설치하려면:
+`user-data` 첫 줄이 `#neurox-autoinstall`인 NoCloud `cidata` 볼륨도 됩니다
+(자세한 내용은 [ADR 0013](docs/decisions/0013-installer-ux.md)). 설치 프로그램의
+셸에서 일반 명령으로도 같은 일을 합니다.
 
 ```sh
 sudo neurox-install --config neurox.toml --disk /dev/sda --api-key-file key.txt --yes
 ```
-
-재부팅한 뒤 `ssh 사용자@호스트`로 접속해 `neurox wt create`부터 시작하면 됩니다.
 
 ### 클라우드·VM 이미지
 

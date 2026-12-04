@@ -1,4 +1,4 @@
-# Installer ISO (ADR 0012 "Installation"): `nix build .#iso`.
+# Installer ISO (ADR 0012 "Installation", ADR 0013): `nix build .#iso`.
 #
 # The NixOS minimal installer plus `neurox-install` and the complete closures
 # of the target system (UEFI: systemd-boot; legacy BIOS: GRUB; ADR 0013), so
@@ -27,9 +27,87 @@ let
     pkgs.shadow # chpasswd
     pkgs.curl
   ];
+  # --- Consoles (ADR 0013, "Boot") ---------------------------------------
+  # tty1: the installer, then a root shell (`exit` starts the installer
+  # again). tty2: the automatic login of the NixOS installer (rescue shell).
+  # tty3: the installation log.
+  launcher = pkgs.writeShellScript "neurox-installer-console" ''
+    # Run by getty@tty1 (or by kmscon inside it) as root, without login(1).
+    export HOME=/root USER=root LOGNAME=root
+    . /etc/profile
+    export TERM="''${TERM:-linux}"
+    export NEUROX_INSTALL_LOG=${lib.escapeShellArg cfg.logFile}
+    if [ "''${1-}" = --cjk ]; then
+      # The console can draw Korean (kmscon with a CJK font).
+      export NEUROX_TUI_CJK=1
+    fi
+    touch "$NEUROX_INSTALL_LOG"
+    if command -v neurox-installer >/dev/null 2>&1; then
+      neurox-installer
+    else
+      printf 'neurox-installer is missing; starting the plain installer.\n\n'
+      neurox-install
+    fi
+    printf '\nThe installer has ended. This is a root shell.\n'
+    printf 'Type `exit` to start the installer again, `reboot` to restart.\n'
+    printf 'Ctrl+Alt+F2: another shell, Ctrl+Alt+F3: installation log.\n\n'
+    exec bash --login
+  '';
+
+  kmsconConfig = pkgs.writeTextDir "kmscon.conf" ''
+    font-name=${cfg.cjkFont.name}
+    font-size=${toString cfg.cjkFont.size}
+  '';
+
+  # ExecStart of getty@tty1. With `cjkConsole`, kmscon draws the console
+  # (the Linux VT has no Korean glyphs); without a graphics device, on
+  # `neurox.basic_console` on the kernel command line or when kmscon fails at
+  # once, the installer runs on the plain VT in English.
+  tty1 = pkgs.writeShellScript "neurox-installer-tty1" ''
+    export PATH=${lib.makeBinPath [ pkgs.coreutils pkgs.gnugrep config.systemd.package ]}
+    ${lib.optionalString cfg.cjkConsole ''
+      if ! grep -qw neurox.basic_console /proc/cmdline; then
+        udevadm settle --timeout=10 || true
+        display=
+        for dev in /dev/dri/card* /dev/fb0; do
+          if [ -e "$dev" ]; then display=$dev; fi
+        done
+        if [ -n "$display" ]; then
+          started=$(date +%s)
+          ${pkgs.kmscon}/bin/kmscon --configdir ${kmsconConfig} --vt=tty1 \
+            --no-switchvt --login -- ${launcher} --cjk
+          status=$?
+          # It ran (installer, shell, exit): systemd starts tty1 again.
+          if [ $(( $(date +%s) - started )) -ge 10 ]; then exit "$status"; fi
+          printf 'kmscon failed (status %s); using the plain console (English only).\n' "$status"
+        fi
+      fi
+    ''}
+    exec ${launcher}
+  '';
+
+  logView = pkgs.writeShellScript "neurox-installer-log" ''
+    log=${lib.escapeShellArg cfg.logFile}
+    ${pkgs.coreutils}/bin/touch "$log"
+    printf 'Neurox OS installation log (%s)\n' "$log"
+    printf 'Ctrl+Alt+F1: installer, Ctrl+Alt+F2: shell\n\n'
+    exec ${pkgs.coreutils}/bin/tail -n +1 -F "$log"
+  '';
+
+  # Replaces agetty on one VT; the rest of getty@.service (TTYPath=, the
+  # tty as standard input, Restart=always, VT reset) stays.
+  onVt = exec: {
+    overrideStrategy = "asDropin";
+    serviceConfig.ExecStart = [ "" "${exec}" ];
+    restartIfChanged = false;
+  };
 in
 {
-  imports = [ "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix" ];
+  imports = [
+    "${modulesPath}/installer/cd-dvd/installation-cd-minimal.nix"
+    # NAME="Neurox OS" in os-release (ID stays nixos) and the boot menu.
+    ./branding.nix
+  ];
 
   options.neurox.installer = {
     system = lib.mkOption {
@@ -44,11 +122,57 @@ in
       type = lib.types.package;
       description = "Package providing neurox-install.";
     };
+
+    logFile = lib.mkOption {
+      type = lib.types.str;
+      default = "/tmp/neurox-install.log";
+      description = ''
+        Installation log, shown on tty3 and passed to the installer as
+        `NEUROX_INSTALL_LOG`.
+      '';
+    };
+
+    cjkConsole = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Draw the installer's console (tty1) with kmscon and a CJK font, so
+        the installer can offer Korean (it gets `NEUROX_TUI_CJK=1`). The
+        Linux VT has no Hangul glyphs. Falls back to the plain VT without a
+        graphics device or with `neurox.basic_console` on the kernel command
+        line. Other consoles stay plain.
+      '';
+    };
+
+    cjkFont = {
+      name = lib.mkOption {
+        type = lib.types.str;
+        default = "D2Coding";
+        description = "Fontconfig name of the console font of tty1.";
+      };
+      package = lib.mkOption {
+        type = lib.types.package;
+        default = pkgs.d2coding;
+        defaultText = lib.literalExpression "pkgs.d2coding";
+        description = ''
+          Package of the console font: monospace with Hangul at double
+          width. D2Coding is a few MB; Noto Sans Mono CJK would add over a
+          hundred.
+        '';
+      };
+      size = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 14;
+        description = "Font size (points) of tty1 under kmscon.";
+      };
+    };
   };
 
-  config = {
-    image.baseName = lib.mkForce "neurox-installer-${config.system.nixos.label}-${pkgs.stdenv.hostPlatform.system}";
-    isoImage.volumeID = lib.mkForce "NEUROX_INSTALL";
+  config = lib.mkMerge [
+    # --- Contents -----------------------------------------------------------
+    {
+      image.baseName = lib.mkForce "neurox-installer-${config.system.nixos.label}-${pkgs.stdenv.hostPlatform.system}";
+      isoImage.volumeID = lib.mkForce "NEUROX_INSTALL";
 
     # Offline install: the target closures are in the ISO's store and
     # registered in its Nix database. They share all but the boot loader.
@@ -113,29 +237,87 @@ in
         TimeoutStartSec = "infinity";
       };
     };
+    }
 
-    services.getty.helpLine = lib.mkAfter ''
+    # --- Boot (ADR 0013): UEFI and legacy BIOS, from CD and USB -------------
+    {
+      isoImage.makeEfiBootable = true;
+      isoImage.makeBiosBootable = true;
+      # isohybrid: the same image boots from a USB stick (dd, Rufus DD mode).
+      isoImage.makeUsbBootable = true;
 
-      Neurox OS: run `sudo neurox-install` to install (erases the chosen disk).
-    '';
+      # Entry "Install Neurox OS <version>", the default of both menus.
+      isoImage.prependToMenuLabel = "Install ";
+      isoImage.appendToMenuLabel = "";
+      boot.loader.timeout = lib.mkForce 5;
 
-    # The console's automatic login offers the installer right away, once
-    # per boot and only on the first console. Answering no (or leaving the
-    # installer) gives a normal shell; nothing is erased without the
-    # installer's own confirmation (typing the disk name).
-    programs.bash.loginShellInit = ''
-      if [ "$(tty)" = /dev/tty1 ] && [ "$(id -un)" = nixos ] \
-         && [ ! -e /run/neurox-install-offered ]; then
-        sudo touch /run/neurox-install-offered
-        printf '\nInstall Neurox OS now? [Y/n] '
-        read -r _neurox_answer
-        case "$_neurox_answer" in
-          [nN]*) printf 'Run `sudo neurox-install` when you are ready.\n\n' ;;
-          *) sudo neurox-install
-             printf '\nThe installer finished. Run `sudo neurox-install` to start it again.\n\n' ;;
-        esac
-        unset _neurox_answer
-      fi
-    '';
-  };
+      # Neurox artwork instead of the NixOS one (nixos/artwork). Without a
+      # GRUB theme the menu is drawn on efiSplashImage in dark text.
+      isoImage.grubTheme = null;
+      isoImage.efiSplashImage = ../artwork/efi-splash.png;
+      isoImage.splashImage = ../artwork/bios-splash.png;
+      isoImage.syslinuxTheme = ''
+        MENU TITLE Neurox OS
+        MENU RESOLUTION 800 600
+        MENU CLEAR
+        MENU ROWS 6
+        MENU CMDLINEROW -4
+        MENU TIMEOUTROW -3
+        MENU TABMSGROW  -2
+        MENU HELPMSGROW -1
+        MENU HELPMSGENDROW -1
+        MENU MARGIN 0
+
+        #                                FG:AARRGGBB  BG:AARRGGBB   shadow
+        MENU COLOR BORDER       30;44      #00000000    #00000000   none
+        MENU COLOR SCREEN       37;40      #FF0B1020    #00000000   none
+        MENU COLOR TABMSG       31;40      #FF5A6478    #00000000   none
+        MENU COLOR TIMEOUT      1;37;40    #FF0B1020    #00000000   none
+        MENU COLOR TIMEOUT_MSG  37;40      #FF0B1020    #00000000   none
+        MENU COLOR CMDMARK      1;36;40    #FF0B1020    #00000000   none
+        MENU COLOR CMDLINE      37;40      #FF0B1020    #00000000   none
+        MENU COLOR TITLE        1;36;44    #FF2F6FE4    #00000000   none
+        MENU COLOR UNSEL        37;44      #FF0B1020    #00000000   none
+        MENU COLOR SEL          7;37;40    #FFFFFFFF    #FF2F6FE4   std
+      '';
+    }
+
+    # --- Live system: name, help text, guest agent --------------------------
+    {
+      networking.hostName = "neurox-installer";
+
+      # Shown above the login prompt of tty2 (the installer owns tty1).
+      services.getty.helpLine = lib.mkForce ''
+
+        Neurox OS installer: this is a rescue console.
+          Ctrl+Alt+F1  the installer
+          Ctrl+Alt+F2  this console (logged in as "nixos", sudo without password)
+          Ctrl+Alt+F3  the installation log (${cfg.logFile})
+        `sudo neurox-installer` starts the installer here.
+      '';
+      users.motd = ''
+        Neurox OS installer (live system). Nothing here survives a reboot.
+        `sudo neurox-installer` installs; Ctrl+Alt+F3 shows the log.
+      '';
+
+      # Proxmox shows the address and its Shutdown button works while the
+      # installer runs (starts only where the virtio port exists).
+      services.qemuGuest.enable = true;
+    }
+
+    # --- Consoles: tty1 installer, tty2 rescue shell, tty3 log --------------
+    {
+      systemd.services."getty@tty1" = onVt tty1;
+      # getty.target pulls in tty1 as autovt@tty1 (an alias of getty@).
+      systemd.services."autovt@tty1" = onVt tty1;
+      systemd.services."getty@tty3" = onVt logView;
+      systemd.services."autovt@tty3" = onVt logView;
+    }
+
+    (lib.mkIf cfg.cjkConsole {
+      fonts.fontconfig.enable = true;
+      fonts.packages = [ cfg.cjkFont.package ];
+      environment.systemPackages = [ pkgs.kmscon ];
+    })
+  ];
 }
