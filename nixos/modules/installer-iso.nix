@@ -221,6 +221,8 @@ in
         fi
         exit 0
       '';
+    # The ramfs copies the hook itself but not what it calls.
+    systemd.shutdownRamfs.storePaths = [ "${pkgs.util-linux}/bin/eject" ];
     systemd.services.neurox-eject-handoff = {
       description = "Hand the CD to eject over to the shutdown ramfs";
       wantedBy = [ "shutdown.target" ];
