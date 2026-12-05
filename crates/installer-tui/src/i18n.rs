@@ -145,6 +145,7 @@ messages! {
     RemoteNeedsNetwork => "The remote session needs a network address.", "원격 세션에는 네트워크 주소가 필요합니다.";
     RemoteOn => "On the other computer, run:", "다른 컴퓨터에서 실행하세요:";
     RemotePassword => "One-time password:", "일회용 비밀번호:";
+    RemoteStart => "Then start the installer in that window:", "접속한 뒤 그 창에서 설치 프로그램을 시작하세요:";
     RemoteEnds => "The session ends at the reboot. The installed system accepts SSH keys only.",
                   "세션은 재부팅하면 끝납니다. 설치된 시스템은 SSH 키로만 로그인할 수 있습니다.";
     RemoteContinue => "Press Enter to continue here instead.", "여기서 계속하려면 Enter를 누르세요.";

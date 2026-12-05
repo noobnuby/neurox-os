@@ -72,6 +72,10 @@ pkgs.testers.runNixOSTest {
         server.succeed("grep -q /etc/neurox/logo.txt /etc/xdg/fastfetch/config.jsonc")
         out = server.succeed("runuser -u neurox -- fastfetch --pipe --logo none --structure OS 2>&1")
         assert "Neurox OS" in out, out
+        # The system config lists the modules; without them only the logo shows.
+        out = server.succeed("runuser -u neurox -- fastfetch --pipe 2>&1")
+        for item in ["OS:", "Kernel:", "CPU:", "Memory:", "Disk"]:
+            assert item in out, (item, out)
 
     with subtest("agentd is running and its socket is restricted"):
         server.wait_for_unit("agentd.service")
@@ -112,7 +116,12 @@ pkgs.testers.runNixOSTest {
         for key in ["ed25519", "rsa"]:
             fp = server.succeed(f"ssh-keygen -lf /etc/ssh/ssh_host_{key}_key.pub").split()[1]
             assert fp in issue, (fp, issue)
-        # agetty fills in the address (whichever it picks) on tty1.
+        # agetty fills in the address (whichever it picks) on tty1. The test
+        # driver raises the console log level, so late kernel messages can
+        # scroll the issue off tty1 on a slow boot; quiet them (as the
+        # shipped log level does) and let agetty draw the screen again.
+        server.succeed("dmesg -n 1")
+        server.systemctl("restart getty@tty1.service")
         server.wait_until_tty_matches("1", r"ssh neurox@\d+\.\d+\.\d+\.\d+")
         server.wait_until_tty_matches("1", fp.replace("+", r"\+"))
 
