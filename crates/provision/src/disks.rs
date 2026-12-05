@@ -67,12 +67,20 @@ pub const LSBLK_ARGS: &[&str] = &[
     "NAME,PATH,SIZE,MODEL,TYPE,RO,RM,MOUNTPOINTS",
 ];
 
-/// Writable whole disks from `lsblk` JSON.
+/// Writable whole disks from `lsblk` JSON. Floppy drives (`fd0`, which
+/// QEMU and Proxmox VMs often have) are not disks to install on; listing
+/// them also made `disk = "auto"` see two disks.
 pub fn parse_lsblk(json: &str) -> Result<Vec<Disk>, serde_json::Error> {
     Ok(parse_lsblk_all(json)?
         .into_iter()
-        .filter(|d| d.kind == "disk" && !d.ro && d.size > 0)
+        .filter(|d| d.kind == "disk" && !d.ro && d.size > 0 && !is_floppy(&d.name))
         .collect())
+}
+
+/// `fd0`, `fd1`, …: the kernel's floppy drives.
+fn is_floppy(name: &str) -> bool {
+    name.strip_prefix("fd")
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Every top-level block device from `lsblk` JSON (loop devices, CD
@@ -208,6 +216,7 @@ mod tests {
    "blockdevices": [
       {"name":"loop0","path":"/dev/loop0","size":123,"model":null,"type":"loop","ro":true,"rm":false,"mountpoints":["/nix/.ro-store"]},
       {"name":"sr0","path":"/dev/sr0","size":1073741824,"model":"QEMU DVD-ROM","type":"rom","ro":false,"rm":true,"mountpoints":["/iso"]},
+      {"name":"fd0","path":"/dev/fd0","size":4096,"model":null,"type":"disk","ro":false,"rm":true,"mountpoints":[null]},
       {"name":"vda","path":"/dev/vda","size":21474836480,"model":null,"type":"disk","ro":false,"rm":false,"mountpoints":[null],
        "children":[{"name":"vda1","path":"/dev/vda1","size":1000,"model":null,"type":"part","ro":false,"rm":false,"mountpoints":["/mnt"]}]},
       {"name":"nvme0n1","path":"/dev/nvme0n1","size":512110190592,"model":"Samsung SSD 980 ","type":"disk","ro":false,"rm":false,"mountpoints":[null]}

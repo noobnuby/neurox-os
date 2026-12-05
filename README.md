@@ -63,11 +63,13 @@ goes through; the arrow keys change a choice.
 1. Language: English or 한국어.
 2. System check: boot mode, memory, disk and network. Shortfalls are only
    warnings.
-3. Network: DHCP with the address shown, or a static address.
-4. Remote install (optional): continue from another computer with
-   `ssh install@<address>` and the one-time password shown on the screen.
-   Use it to paste SSH keys and tokens where the console has no clipboard
-   (the Proxmox console, a remote KVM). It exists only until the reboot.
+3. Network: DHCP, with the address shown (static addresses come later; the
+   installed system uses DHCP).
+4. Remote install (optional): from another computer, log in with
+   `ssh nixos@<address>` and the one-time password shown on the screen,
+   then run `sudo neurox-installer` there. Use it to paste SSH keys and
+   tokens where the console has no clipboard (the Proxmox console, a remote
+   KVM). It exists only until the reboot.
 5. Disk: model, size, existing partitions and systems. The whole disk is
    used: GPT with a boot partition and a btrfs partition holding `@root`,
    `@nix`, `@home` and `@var-lib-neurox`.

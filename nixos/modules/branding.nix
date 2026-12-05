@@ -38,6 +38,28 @@ in
         "2" = "white";
       };
     };
+    # A config file replaces fastfetch's defaults, so the list is needed:
+    # without it only the logo is shown. A server's view: no desktop items.
+    modules = [
+      "title"
+      "separator"
+      "os"
+      "host"
+      "kernel"
+      "uptime"
+      "packages"
+      "shell"
+      "terminal"
+      "cpu"
+      "gpu"
+      "memory"
+      "swap"
+      "disk"
+      "localip"
+      "locale"
+      "break"
+      "colors"
+    ];
   };
 
   environment.systemPackages = [ pkgs.fastfetch ];

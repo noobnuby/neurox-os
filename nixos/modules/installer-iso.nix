@@ -38,8 +38,10 @@ let
     export TERM="''${TERM:-linux}"
     export NEUROX_INSTALL_LOG=${lib.escapeShellArg cfg.logFile}
     if [ "''${1-}" = --cjk ]; then
-      # The console can draw Korean (kmscon with a CJK font).
-      export NEUROX_TUI_CJK=1
+      # The console can draw Korean (kmscon with a CJK font). On kmscon the
+      # installer repaints changed screens completely, or old Hangul stays
+      # on screen (installer-tui console.rs).
+      export NEUROX_TUI_CJK=1 NEUROX_TUI_KMSCON=1
     fi
     touch "$NEUROX_INSTALL_LOG"
     if command -v neurox-installer >/dev/null 2>&1; then

@@ -72,6 +72,10 @@ pkgs.testers.runNixOSTest {
         server.succeed("grep -q /etc/neurox/logo.txt /etc/xdg/fastfetch/config.jsonc")
         out = server.succeed("runuser -u neurox -- fastfetch --pipe --logo none --structure OS 2>&1")
         assert "Neurox OS" in out, out
+        # The system config lists the modules; without them only the logo shows.
+        out = server.succeed("runuser -u neurox -- fastfetch --pipe 2>&1")
+        for item in ["OS:", "Kernel:", "CPU:", "Memory:", "Disk"]:
+            assert item in out, (item, out)
 
     with subtest("agentd is running and its socket is restricted"):
         server.wait_for_unit("agentd.service")

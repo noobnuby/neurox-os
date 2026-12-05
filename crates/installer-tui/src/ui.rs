@@ -593,6 +593,9 @@ fn remote(app: &App, b: &mut Body) {
                 big,
             ));
             b.blank();
+            b.text(app.t(Msg::RemoteStart));
+            b.styled("    sudo neurox-installer", bold());
+            b.blank();
             b.text(app.t(Msg::RemoteEnds));
             b.styled(app.t(Msg::RemoteContinue), dim());
         }

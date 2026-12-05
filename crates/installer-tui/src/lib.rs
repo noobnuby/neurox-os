@@ -6,6 +6,7 @@
 //! screens can be tested without a machine to install.
 
 pub mod app;
+pub mod console;
 pub mod credential;
 pub mod i18n;
 pub mod input;
